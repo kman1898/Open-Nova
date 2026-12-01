@@ -67,7 +67,7 @@
 #                             whole current file (not archives) is scanned. Returns JSON
 #                             {"lines":[...],"file_size_bytes":n,"file_path":"...","dir_path":"...",
 #                              "archive_count":n,"matched_count":n,"returned_count":n,"filtered":bool}
-#   DELETE /api/logs          empty the current log file (archives kept), then log logs_cleared -> 204
+#   DELETE /api/logs          start a new log file (the current one archived, never erased), then log logs_cleared -> 204
 #                             (this machine only, else 403)
 #   POST /api/logs/reveal     open the log folder in Explorer -> 204 (this machine only, else 403)
 #
@@ -79,7 +79,7 @@
 # project_created, project_opened, project_removed, project_restored, projects_migrated, project_found, project_missing,
 # projects_index_unreadable, projects_refused, errors_saved, errors_refused, events_connect, events_disconnect, http_error,
 # api_not_found, logs_cleared. Static files, /api/log(s), SSE pings and GET /api/project(s) are not logged. Rotation: before appending, a file over LogMaxMB (20 MB) is renamed to
-# open_nova_yyyyMMdd_HHmmss.log and only the newest 2 such archives are kept. Logging is
+# open_nova_yyyyMMdd_HHmmss.log; archives are kept while together under 2 x LogMaxMB (the newest always). Logging is
 # best-effort: a failure to write the log never fails a request.
 param([int]$Port = 8765, [switch]$LocalOnly, [string]$Bind = '', [string]$DataDir = '', [double]$LogMaxMB = 20, [int]$HelperPort = 8790)
 $root = $PSScriptRoot.TrimEnd('\') + '\'
@@ -114,19 +114,33 @@ function Get-LogArchives {
     @([IO.Directory]::GetFiles($logDir, 'open_nova_*.log') | Where-Object { [IO.Path]::GetFileName($_) -match '^open_nova_\d{8}_\d{6}(_\d+)?\.log$' })
 }
 
+function Save-LogArchive {
+    # The current log becomes open_nova_<stamp>.log (never overwriting one); then the oldest archives go while all of
+    # them together pass 2 x LogMaxMB (the newest is always kept). By size, as serve.py: a few Clears can't push a full one out.
+    $fi = New-Object IO.FileInfo $logFile
+    if (-not $fi.Exists -or $fi.Length -eq 0) { return }
+    $stamp = [DateTime]::Now.ToString('yyyyMMdd_HHmmss', $inv)
+    $top = -1   # past the highest number this second (a pruned name is never reused, so the newest always sorts last)
+    foreach ($n in [IO.Directory]::GetFiles($logDir, "open_nova_$stamp*.log")) {
+        $m = [regex]::Match([IO.Path]::GetFileName($n), "^open_nova_${stamp}(?:_(\d+))?\.log$")
+        if ($m.Success) { $v = 0; if ($m.Groups[1].Success) { $v = [int]$m.Groups[1].Value }; if ($v -gt $top) { $top = $v } }
+    }
+    if ($top -lt 0) { $dest = Join-Path $logDir "open_nova_$stamp.log" } else { $dest = Join-Path $logDir ("open_nova_${stamp}_" + ($top + 1) + '.log') }
+    [IO.File]::Move($logFile, $dest)
+    # newest first, by stamp then number (_10 after _9)
+    [string[]]$old = @(Get-LogArchives | Sort-Object -Descending -Property @{ Expression = { [IO.Path]::GetFileName($_).Substring(10, 15) } },
+        @{ Expression = { $m = [regex]::Match([IO.Path]::GetFileName($_), '_(\d+)\.log$'); if ($m.Success -and [IO.Path]::GetFileName($_).Length -gt 29) { [int]$m.Groups[1].Value } else { 0 } } })
+    $total = 0
+    for ($i = 0; $i -lt $old.Length; $i++) {
+        try { $total += (New-Object IO.FileInfo $old[$i]).Length; if ($i -gt 0 -and $total -gt 2 * $LogMaxBytes) { [IO.File]::Delete($old[$i]) } } catch { }
+    }
+}
+
 function Add-LogLines([string[]]$lines) {
     # Appends finished lines (no newlines inside), rotating the file first when it is too big.
     try {
         $fi = New-Object IO.FileInfo $logFile
-        if ($fi.Exists -and $fi.Length -gt $LogMaxBytes) {
-            $stamp = [DateTime]::Now.ToString('yyyyMMdd_HHmmss', $inv)
-            $dest = Join-Path $logDir "open_nova_$stamp.log"; $k = 1
-            while (Test-Path -LiteralPath $dest) { $dest = Join-Path $logDir "open_nova_${stamp}_$k.log"; $k++ }
-            [IO.File]::Move($logFile, $dest)
-            [string[]]$old = Get-LogArchives
-            [Array]::Sort($old, [StringComparer]::OrdinalIgnoreCase); [Array]::Reverse($old)   # newest first
-            for ($i = 2; $i -lt $old.Length; $i++) { try { [IO.File]::Delete($old[$i]) } catch { } }
-        }
+        if ($fi.Exists -and $fi.Length -gt $LogMaxBytes) { Save-LogArchive }
     } catch { }
     try { [IO.File]::AppendAllText($logFile, ($lines -join "`n") + "`n", $utf8) } catch { }
 }
@@ -595,7 +609,7 @@ function Handle($c) {
     }
     if ($rel -eq 'api/logs' -and $method -eq 'DELETE') {
         if (-not $isLocal) { Send-Response $c.client 403 'Forbidden' $null $null; return $true }
-        [IO.File]::WriteAllBytes($logFile, [byte[]]@())
+        try { Save-LogArchive } catch { }   # Clear starts a new file; the old one is archived, never erased
         Write-Log 'logs_cleared' ([ordered]@{ ip = $ip })
         Send-Response $c.client 204 'No Content' $null $null
         return $true

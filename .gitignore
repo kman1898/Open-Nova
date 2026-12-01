@@ -79,6 +79,7 @@
 !/tools/wireshark/
 !/tools/test_hweb.py
 !/tools/test_linkpool.py
+!/tools/test_logs_keep.py
 !/tools/test_projects.py
 !/tools/test_serial.py
 !/tools/test_usb.py

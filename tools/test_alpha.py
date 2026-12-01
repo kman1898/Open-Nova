@@ -87,7 +87,7 @@ threading.Thread(target=hs.serve_forever, daemon=True).start()
 def post(path, body):
     r = urllib.request.Request('http://127.0.0.1:%d%s' % (HPORT, path), data=json.dumps(body).encode(), method='POST', headers={'Content-Type': 'application/json'})
     try:
-        with urllib.request.urlopen(r, timeout=20) as x: return json.loads(x.read())
+        with urllib.request.urlopen(r, timeout=60) as x: return json.loads(x.read())   # a report reads the processors first: ~7 s alone, more with the suite running side by side
     except urllib.error.HTTPError as e: return json.loads(e.read())
 
 

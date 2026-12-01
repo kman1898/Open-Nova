@@ -722,7 +722,12 @@ def build_report(p, out_dir=None, helper_logs=8):
             if r['cut']: extra['rec'].append(('recordings/' + r['name'].replace('.gz', '') + '.CUT.txt', 'Only the end of this recording is here (the whole file is %d bytes).' % r['n']))
         files.append(('recordings/recorder-status.json', json.dumps(st, indent=1, default=str)))
     if inc['logs'] or inc['system']:   # the start window's text (opennova.py): start-up errors are printed there only
-        for n in (CONSOLE_LOG, os.path.join(os.path.dirname(CONSOLE_LOG), 'console-previous.txt')):
+        cd = os.path.dirname(CONSOLE_LOG)   # this run's file and the newest archive before it (console_<stamp>.txt; console-previous.txt before 2026-12)
+        try:
+            ms = [m for m in (re.match(r'^console_(\d{8}_\d{6})(?:_(\d+))?\.txt$', n) for n in os.listdir(cd)) if m]
+            before = [max(ms, key=lambda m: (m.group(1), int(m.group(2) or 0))).group(0)] if ms else ['console-previous.txt']
+        except OSError: before = []
+        for n in [CONSOLE_LOG] + [os.path.join(cd, b) for b in before]:
             try:
                 with open(n, 'rb') as f: b = f.read()
                 files.append(('logs/' + os.path.basename(n), b[-200000:].decode('utf-8', 'replace')))

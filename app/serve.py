@@ -56,7 +56,7 @@ Endpoints
   PUT  /out/<path>          test hook: write a file into app/out (this computer only, else 403)
   POST /api/log             client log batch: NDJSON (max 500 lines, 64 KB each; lines not {…} are skipped) -> 204
   GET  /api/logs?lines=N&since=MS&until=MS&q=TEXT   read the log (see serve.ps1)
-  DELETE /api/logs          empty the current log file (archives kept) -> 204 (this computer only)
+  DELETE /api/logs          start a new log file: the current one is archived, never erased -> 204 (this computer only)
   POST /api/logs/reveal     open the log folder in Explorer / Finder / the file manager -> 204 (this computer only)
   *    /api/(hw|unico|coex|rcv)/…   passed to the hardware helper on 127.0.0.1:<helper-port>, only from the app's own
                             page (Origin = http://<Host>) and only with a JSON body. While the helper isn't running, this
@@ -64,7 +64,8 @@ Endpoints
                             report says the helper's part is missing; Show in folder and the download too).
 
 Log file: <DataDir>/logs/open_nova.log, one JSON object per line, as serve.ps1 writes it; rotated over --log-max-mb
-(the newest 2 archives are kept).
+(archives kept while all of them together stay under 2 x that; the newest always). Reopening the app appends; Clear in
+the log viewer archives the file instead of erasing it.
 """
 import datetime
 import errno
@@ -290,18 +291,30 @@ class Server:
         return datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:23]
 
     def archives(self):
-        return sorted(f for f in os.listdir(self.log_dir) if re.match(r'^open_nova_\d{8}_\d{6}(_\d+)?\.log$', f))
+        ms = (re.match(r'^open_nova_(\d{8}_\d{6})(?:_(\d+))?\.log$', f) for f in os.listdir(self.log_dir))
+        return [m.group(0) for m in sorted((m for m in ms if m), key=lambda m: (m.group(1), int(m.group(2) or 0)))]   # oldest first (_10 after _9)
+
+    def archive_log(self):
+        """The current log file becomes open_nova_<stamp>.log (never overwriting one); then the oldest archives go while
+        all of them together pass 2 x log_max (the newest is always kept). By size, not count, so a few Clears can't
+        push a full 20 MB archive out (as serve.ps1). Call with log_lock held."""
+        if not (os.path.exists(self.log_file) and os.path.getsize(self.log_file) > 0): return
+        stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        same = [int(m.group(1) or 0) for m in (re.match(r'^open_nova_%s(?:_(\d+))?\.log$' % stamp, n) for n in os.listdir(self.log_dir)) if m]
+        # past the highest number this second (a pruned name is never reused, so the newest always sorts last)
+        os.replace(self.log_file, os.path.join(self.log_dir, 'open_nova_%s_%d.log' % (stamp, max(same) + 1) if same else 'open_nova_%s.log' % stamp))
+        total = 0
+        for i, old in enumerate(reversed(self.archives())):    # newest first
+            p = os.path.join(self.log_dir, old)
+            try:
+                total += os.path.getsize(p)
+                if i and total > 2 * self.log_max: os.remove(p)
+            except OSError: pass
 
     def add_lines(self, lines):
         with self.log_lock:
             try:
-                if os.path.exists(self.log_file) and os.path.getsize(self.log_file) > self.log_max:
-                    stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S'); dest = os.path.join(self.log_dir, 'open_nova_%s.log' % stamp); k = 1
-                    while os.path.exists(dest): dest = os.path.join(self.log_dir, 'open_nova_%s_%d.log' % (stamp, k)); k += 1
-                    os.replace(self.log_file, dest)
-                    for old in self.archives()[:-2]:          # keep the newest 2 archives (as serve.ps1)
-                        try: os.remove(os.path.join(self.log_dir, old))
-                        except OSError: pass
+                if os.path.exists(self.log_file) and os.path.getsize(self.log_file) > self.log_max: self.archive_log()
             except OSError: pass
             try:
                 with open(self.log_file, 'a', encoding='utf-8', newline='\n') as f: f.write('\n'.join(lines) + '\n')
@@ -407,7 +420,10 @@ class Handler(BaseHTTPRequestHandler):
             if rel == 'api/logs' and m == 'GET': return self.logs(parse_qs(u.query))
             if rel == 'api/logs' and m == 'DELETE':
                 if not self.is_local(): return self.reply(403)
-                open(S.log_file, 'wb').close(); S.log('logs_cleared', {'ip': self.ip()}); return self.reply(204)
+                with S.log_lock:      # Clear starts a new file; the old one is archived, never erased (alpha testers' history)
+                    try: S.archive_log()
+                    except OSError: pass
+                S.log('logs_cleared', {'ip': self.ip()}); return self.reply(204)
             if rel == 'api/logs/reveal' and m == 'POST':
                 if not self.is_local(): return self.reply(403)
                 reveal(S.log_dir); return self.reply(204)

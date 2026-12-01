@@ -9,7 +9,7 @@ another build there is named (close its window first); a port taken by another p
 line. Close the window (or Ctrl+C) to stop. A helper that doesn't start or stops doesn't stop the app: it stays open so
 Help > Report a problem can still be made (app/serve.py makes it without the helper).
 Everything this window shows (its own lines and the helper's / server's) is also kept in <data>/logs/console.txt for
-Help > Report a problem (the one before in console-previous.txt).
+Help > Report a problem: every start appends to it; over 1 MB it is archived as console_<stamp>.txt (the newest 5 kept).
 --alpha = the alpha's behaviour without an alpha package (read-only until unlocked, intro, recorder always on; docs/DIAGNOSTICS.md "The alpha build");
 the alpha package has it built in (app/version.json channel "alpha").
 --bind: which networks can open the app (app/serve.py); without it, this computer's Settings > Network choice (every network by default).
@@ -18,6 +18,7 @@ import datetime
 import errno
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -140,13 +141,31 @@ class Tee:
         return getattr(self.stream, k)
 
 
+CONSOLE_ARCHIVES = 5   # console_<stamp>.txt kept (each about 1 MB)
+
+
+def console_archives(d):
+    """console_<yyyymmdd_hhmmss>[_n].txt in d, oldest first (_10 after _9). tools/alpha.py takes the newest for reports."""
+    ms = (re.match(r'^console_(\d{8}_\d{6})(?:_(\d+))?\.txt$', n) for n in os.listdir(d))
+    return [m.group(0) for m in sorted((m for m in ms if m), key=lambda m: (m.group(1), int(m.group(2) or 0)))]
+
+
 def console_log(data):
-    """<data>/logs/console.txt, opened for appending (the one before kept as console-previous.txt), or None."""
+    """<data>/logs/console.txt, opened for appending (every start adds to it), or None. Over 1 MB it becomes
+    console_<yyyymmdd_hhmmss>.txt first, never overwriting one (until 2026-12 it went to console-previous.txt, which the
+    next rotation overwrote); the newest CONSOLE_ARCHIVES are kept."""
     d = os.path.join(data, 'logs')
     p = os.path.join(d, 'console.txt')
     try:
         os.makedirs(d, exist_ok=True)
-        if os.path.isfile(p) and os.path.getsize(p) > 1024 * 1024: os.replace(p, os.path.join(d, 'console-previous.txt'))
+        if os.path.isfile(p) and os.path.getsize(p) > 1024 * 1024:
+            stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+            same = [int(m.group(1) or 0) for m in (re.match(r'^console_%s(?:_(\d+))?\.txt$' % stamp, n) for n in os.listdir(d)) if m]
+            # past the highest number this second (a pruned name is never reused, so the newest always sorts last)
+            os.replace(p, os.path.join(d, 'console_%s_%d.txt' % (stamp, max(same) + 1) if same else 'console_%s.txt' % stamp))
+            for old in console_archives(d)[:-CONSOLE_ARCHIVES]:
+                try: os.remove(os.path.join(d, old))
+                except OSError: pass
         f = open(p, 'a', encoding='utf-8', errors='replace')
         f.write('\n==== %s · %s · Python %s (%s) · %s\n' % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), HERE, sys.version.split()[0],
                                                        sys.executable, ' '.join(sys.argv[1:]) or 'no options'))

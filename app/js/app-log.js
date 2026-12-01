@@ -331,7 +331,7 @@ function logBindViewer() {
   };
   $('logClear').onclick = function () {
     if ($('logSource').value === 'local') { logState.buf = []; log('logs_cleared', { where: 'this browser' }); logRefresh(); return; }
-    if (!confirm('Clear the server log file? (Archived logs are kept.)')) return;
+    if (!confirm('Start a new server log? The current one is archived in the log folder, not erased.')) return;
     fetch('api/logs', { method: 'DELETE' }).then(function (r) {
       if (r.status === 403) toast('The server log can only be cleared on the computer running the server');
       logRefresh();
