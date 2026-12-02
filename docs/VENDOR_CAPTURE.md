@@ -44,7 +44,9 @@ vendor app never notices.
 UCenter / XCenter don't count: they always run), a line under the processor cards (also in Add processor and at the top of
 this window) says *NovaLCT is open · not recorded yet* with **Allow recording**. One click shows Windows' permission prompt
 (it names Python: Open Nova's recorder). Answer Yes once per Open Nova start. From then on recording starts and stops by itself
-as the apps open and close: *NovaLCT is open · recording (2.1 MB)*, then *NovaLCT recording saved*. If the answer is No,
+as the apps open and close: *NovaLCT is open · recording (2.1 MB) · saved 14:05*, then *NovaLCT recording saved*. What is
+recorded is saved every 2 minutes while it records (`netcap.SAVE_EVERY_S`: the recorder restarts into a new file at once and the
+old one is converted after, so the gap is about a second), and for Report a problem: nothing needs closing. If the answer is No,
 it isn't asked again until Open Nova starts again. `OPENNOVA_NET_CAPTURE=0` turns it off.
 
 **How (Windows, `pktmon`, Windows 10 2004+ / 11, built in, nothing installed):**
@@ -78,7 +80,8 @@ it isn't asked again until Open Nova starts again. `OPENNOVA_NET_CAPTURE=0` turn
   `NeoController.exe` run all the time and don't start one. Once it runs, it records everything on the COEX ports, the
   service's traffic included (tagged `XCenter`).
 - UDP 54622-54624 (the controllers' announcements, decoded as `proto: coex`) and 54700 (backup discovery).
-- TCP 8001: VMP's REST calls and WebSocket. The request and status lines are decoded; the bodies stay in the `.pcapng`.
+- TCP 8001: VMP's REST calls and WebSocket, decoded whole: each request with its answer and both bodies (passwords /
+  tokens masked, as in the relay), then the WebSocket frames. Open Nova's own calls in the same capture are marked `ours`.
 - TCP 9001 is HTTPS. It is recorded (in the `.pcapng`) but **encrypted**: nothing of it can be read or decoded.
 - Tested with a stand-in pktmon in `test_netcap.py` t_vmp:
   - the service alone doesn't start a recording, `VMP.exe` does;
@@ -169,8 +172,8 @@ their own password).
 
 **Add capture…** sends the file to the helper (`/api/hw/vendor/import`, up to 300 MB): the original is kept unchanged in
 `vendor/captures/` and decoded by `wirelog.from_capture` (NovaLCT frames on any TCP port with round-trip times, echoes,
-discovery on 3800 / 5600 / 54622, HTTP request / status lines; HTTP bodies and WebSocket frames are not decoded from captures —
-the original is there for that). The original goes into the report **as it is, not scrubbed**: a vendor app's login (Unico's
+discovery on 3800 / 5600 / 54622, HTTP whole with each request paired with its answer, WebSocket frames; until 2026-12
+only the HTTP request / status lines were decoded). The original goes into the report **as it is, not scrubbed**: a vendor app's login (Unico's
 default `MTIzNDU2`) can be in it.
 
 **Start here** (only when dumpcap is installed): `dumpcap -i <adapter> -f <filter> -w vendor/captures/<time>_live.pcapng -q

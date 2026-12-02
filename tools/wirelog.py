@@ -666,7 +666,8 @@ def to_pcap(records):
 
     def hdrs(h, extra):
         h = dict(h or {}); h.update({k: v for k, v in extra.items() if not any(x.lower() == k.lower() for x in h)})
-        return ''.join('%s: %s\r\n' % (k, v) for k, v in h.items() if k.lower() != 'content-length')
+        # the body goes out as recorded (unpacked, whole) with its own Content-Length: the wire's framing headers don't apply
+        return ''.join('%s: %s\r\n' % (k, v) for k, v in h.items() if k.lower() not in ('content-length', 'transfer-encoding', 'content-encoding'))
 
     for r in records:
         k, t = r.get('kind'), r.get('t', 0)
@@ -756,12 +757,186 @@ def _ip_of(lt, p):
     return None
 
 
+HTTP_STARTS = (b'GET ', b'PUT ', b'POST ', b'DELETE ', b'HEAD ', b'PATCH ', b'OPTIONS ', b'HTTP/1.')
+
+
+def _cap_body(b, part, login=False):
+    """A captured HTTP body for the record, masked as the relay masks it (vendortap._bodytext: passwords / tokens / licence
+    keys, a login's user name; gzip unpacked); plain _body when vendortap can't load."""
+    if not b: return None
+    try:
+        import vendortap
+        return vendortap._bodytext(b, part, login)
+    except ImportError:
+        return _body(b, part)
+
+
+def _cap_scrub(t):
+    try:
+        import vendortap
+        return vendortap.scrub(t)
+    except ImportError:
+        return t
+
+
+class _CapHttp:
+    """HTTP/1.1 out of a capture's TCP streams (from_capture), recorded the way vendortap.HttpSide records a relayed one:
+    per connection the requests wait in order for their answers; one 'http' record per request with both bodies, status,
+    headers (secrets masked) and ms; after a 101 the connection's WebSocket frames as 'ws'. A stream counts as HTTP once a
+    segment starts with a method or 'HTTP/1.'; a capture gap drops the half-read message; at the end an answer that runs
+    to the close is kept, and requests left unanswered are recorded without a status. An answer whose request came before
+    the capture started gets method '?'. Open Nova's own calls (Application-Id OpenNova_…) are marked 'ours'."""
+    def __init__(self, out):
+        self.out, self.conns, self.streams = out, {}, []
+
+    def _conn(self, a, b):
+        return self.conns.setdefault(frozenset((a, b)), {'q': collections.deque(), 'ws': False, 'srv': None})
+
+    @staticmethod
+    def gap(f):
+        if f.get('h'): f['h'].update(buf=b'', msg=None)
+
+    def feed(self, f, src, dst, data, t):
+        h = f.get('h')
+        if h is False: return
+        if h is None:
+            if not data.startswith(HTTP_STARTS):
+                f['hn'] = f.get('hn', 0) + 1
+                if f['hn'] > 20: f['h'] = False                # not HTTP (or joined deep in a long body): stop looking
+                return
+            h = f['h'] = {'buf': b'', 'msg': None, 'src': src, 'dst': dst, 't': t}
+            self.streams.append(h)
+        if not h['buf'] and h['msg'] is None: h['t0'] = t     # a message starts in this segment: its time (ms from first bytes)
+        h['buf'] += data; h['t'] = t
+        c = self._conn(src, dst)
+        while True:
+            if c['ws']:
+                self._ws(h, c); return
+            if h['msg'] is None:
+                i = h['buf'].find(b'\r\n\r\n')
+                if i < 0:
+                    if len(h['buf']) > 65536: h['buf'] = b''       # no header end within 64 KB: not HTTP after all
+                    return
+                lines = h['buf'][:i].decode('latin1').split('\r\n'); h['buf'] = h['buf'][i + 4:]
+                pairs = []
+                for ln in lines[1:]:
+                    k, _, v = ln.partition(':'); pairs.append((k.strip(), v.strip()))
+                hdr = {k.lower(): v for k, v in pairs}
+                m = {'first': lines[0], 'pairs': pairs, 'hdr': hdr, 't': h.get('t0', t), 'body': [], 'n': 0, 'chunk': None, 'resp': lines[0].startswith('HTTP/')}
+                if m['resp']:
+                    try: m['status'] = int(lines[0].split(' ')[1])
+                    except (IndexError, ValueError): m['status'] = 0
+                    if c['srv'] is None: c['srv'] = src
+                    head = bool(c['q']) and c['q'][0]['first'].startswith('HEAD ')
+                    if 100 <= m['status'] < 200 or m['status'] in (204, 304) or head: m['len'] = 0
+                elif c['srv'] is None: c['srv'] = dst
+                if 'len' not in m:
+                    if 'chunked' in hdr.get('transfer-encoding', '').lower(): m['len'] = 'chunked'
+                    elif hdr.get('content-length', '').isdigit(): m['len'] = int(hdr['content-length'])
+                    else: m['len'] = None if m['resp'] else 0         # an answer without a length runs to the close
+                h['msg'] = m
+            m = h['msg']
+            if m['len'] == 'chunked':
+                while True:
+                    if m['chunk'] is None:
+                        j = h['buf'].find(b'\r\n')
+                        if j < 0: return
+                        try: m['chunk'] = int(h['buf'][:j].split(b';')[0].strip() or b'0', 16)
+                        except ValueError: m['chunk'] = 0
+                        h['buf'] = h['buf'][j + 2:]
+                    if m['chunk'] == 0:
+                        if h['buf'].startswith(b'\r\n'): h['buf'] = h['buf'][2:]
+                        else:
+                            j = h['buf'].find(b'\r\n\r\n')
+                            if j < 0: return
+                            h['buf'] = h['buf'][j + 4:]
+                        break
+                    if len(h['buf']) < m['chunk'] + 2: return
+                    m['body'].append(h['buf'][:m['chunk']]); h['buf'] = h['buf'][m['chunk'] + 2:]; m['chunk'] = None
+            elif m['len'] is None:
+                m['body'].append(h['buf']); h['buf'] = b''; return
+            else:
+                take = min(len(h['buf']), m['len'] - m['n']); m['body'].append(h['buf'][:take]); m['n'] += take; h['buf'] = h['buf'][take:]
+                if m['n'] < m['len']: return
+            h['msg'] = None; h['t0'] = t                    # the next message (if any) starts in this segment
+            self._done(c, m, src, dst)
+
+    def _done(self, c, m, src, dst, incomplete=False):
+        body = b''.join(m['body'])
+        if not m['resp']:
+            c['q'].append(dict(m, raw=body, cli=src, srv=dst, incomplete=incomplete)); return
+        q = c['q'].popleft() if c['q'] else None
+        self._rec(q, m, body, cli=dst, srv=src, incomplete=incomplete)
+        if m.get('status') == 101: c['ws'] = True
+
+    def _rec(self, q, m, body, cli, srv, incomplete=False, error=None):
+        meth, _, rest = (q['first'] if q else '? ?').partition(' ')
+        path = rest.rsplit(' ', 1)[0] if rest else ''
+        link = '%s:%d' % srv
+        login = 'login' in path.lower()
+        r = {'seq': len(self.out) + 1, 't': q['t'] if q else m['t'], 'kind': 'http', 'link': link, 'cli': '%s:%d' % cli,
+             'method': meth, 'url': _cap_scrub('http://%s%s' % (link, path)), 'req': _cap_body(q['raw'], 'req', login) if q else None,
+             'status': m.get('status') if m else None, 'resp': _cap_body(body, 'resp', login) if m else None,
+             'ms': round((m['t'] - q['t']) * 1000, 1) if q and m else 0, 'ctype': m['hdr'].get('content-type', '') if m else '', 'imported': True}
+        for k, x in (('reqh', q), ('resph', m)):
+            hh = headers_of(x['pairs']) if x and x.get('pairs') else None
+            if hh: r[k] = {n: v if v == '<hidden>' or _cap_scrub('%s: %s' % (n, v)) == '%s: %s' % (n, v) else '<hidden>' for n, v in hh.items()}
+        if q and str(q['hdr'].get('application-id', '')).startswith('OpenNova_'): r['ours'] = True
+        if incomplete or (q and q.get('incomplete')): r['incomplete'] = True
+        if error: r['error'] = error
+        self.out.append(r)
+
+    def _ws(self, h, c):
+        b = h['buf']
+        while len(b) >= 2:
+            op, n, o = b[0] & 0x0F, b[1] & 0x7F, 2
+            if n == 126:
+                if len(b) < 4: break
+                n = struct.unpack_from('>H', b, 2)[0]; o = 4
+            elif n == 127:
+                if len(b) < 10: break
+                n = struct.unpack_from('>Q', b, 2)[0]; o = 10
+            mask = b''
+            if b[1] & 0x80:
+                if len(b) < o + 4: break
+                mask = b[o:o + 4]; o += 4
+            if len(b) < o + n: break
+            pl = b[o:o + n]; b = b[o + n:]
+            if mask: pl = bytes(x ^ mask[i % 4] for i, x in enumerate(pl))
+            srv = c['srv'] or h['dst']
+            r = {'seq': len(self.out) + 1, 't': h['t'], 'kind': 'ws', 'link': '%s:%d' % srv, 'dir': 'rx' if h['src'] == srv else 'tx',
+                 'op': op, 'n': len(pl), 'imported': True}
+            if op in (8, 9, 10):
+                if pl: r['hex'] = pl.hex()
+            elif pl:
+                bb = _cap_body(pl, 'ws') or {}
+                if op == 1 and 'text' in bb: r['text'] = bb['text']
+                if op != 1 or 'text' not in bb or bb.get('file'): r['data'] = bb
+            self.out.append(r)
+        h['buf'] = b
+
+    def finish(self):
+        """The end of the capture: an answer that ran to the close, a half-read message and unanswered requests too."""
+        for h in self.streams:
+            m = h['msg']
+            if m is None: continue
+            h['msg'] = None
+            self._done(self._conn(h['src'], h['dst']), m, h['src'], h['dst'], incomplete=m['len'] is not None)
+        for c in self.conns.values():
+            while c['q']:
+                q = c['q'].popleft()
+                self._rec(q, None, b'', cli=q['cli'], srv=q['srv'], error='no answer in the capture')
+
+
 def from_capture(buf):
     """A Wireshark / tcpdump capture -> records like the recorder's: NovaLCT frames on any TCP port (found by their
     55 AA / AA 55 header; streams reassembled in order, retransmissions dropped), discovery on UDP 3800 / 5600 / 54622,
-    HTTP request / status lines on other TCP streams. The processor is the side on TCP 5200-5232, else the side the first
-    55 AA frame went to; 55 AA frames from the processor are echoes of our requests."""
-    out, flows, http_seen, proc, sent, alias = [], {}, set(), {}, {}, {}
+    HTTP on other TCP streams: whole messages (headers, Content-Length / chunked bodies, gzip unpacked), each request paired
+    with its answer as the relay records it (_CapHttp; until 2026-12 only the request / status lines were kept, so a VMP
+    or Unico capture lost its bodies), then WebSocket frames. The processor is the side on TCP 5200-5232, else the side the
+    first 55 AA frame went to; 55 AA frames from the processor are echoes of our requests."""
+    out, flows, proc, sent, alias = [], {}, {}, {}, {}
+    web = _CapHttp(out)
     seen = collections.OrderedDict()   # the same IP packet logged twice (Windows pktmon: once per edge / adapter) counts once
     for t, lt, p in _packets(buf):
         ip = _ip_of(lt, p)
@@ -801,7 +976,7 @@ def from_capture(buf):
                 data = data[skip:]; seq = f['next']
             elif d:
                 out.append({'seq': len(out) + 1, 't': t, 'kind': 'err', 'link': '%s:%d' % (dst, dp), 'error': 'capture gap: %d bytes missing' % d})
-                f['buf'] = b''
+                f['buf'] = b''; web.gap(f)
         f['next'] = (seq + len(data)) & 0xFFFFFFFF; f['buf'] += data
         b = f['buf']
         while True:
@@ -827,12 +1002,8 @@ def from_capture(buf):
             if not from_proc: sent.setdefault(link, collections.deque(maxlen=SENT_KEEP)).append((r['seq'], fr))
             out.append(r)
         f['buf'] = b[-65536:] if len(b) > 65536 else b
-        head = data[:200]
-        if (head[:4] in (b'GET ', b'PUT ', b'POST', b'DELE', b'HTTP')) and (key, len(out)) not in http_seen:
-            line = head.split(b'\r\n', 1)[0].decode('latin1')
-            out.append({'seq': len(out) + 1, 't': t, 'kind': 'http', 'link': '%s:%d' % ((dst, dp) if not head.startswith(b'HTTP') else (src, sp)),
-                        'cli': '%s:%d' % ((src, sp) if not head.startswith(b'HTTP') else (dst, dp)),
-                        'method': line.split(' ')[0], 'url': line, 'req': None, 'status': None, 'resp': None, 'ms': 0, 'imported': True})
+        web.feed(f, (src, sp), (dst, dp), data, t)
+    web.finish()
     # round-trip times: a reply after the request with its serial on the same link
     pend = {}
     for r in out:

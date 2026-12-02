@@ -8,7 +8,9 @@ the way Wireshark does. If recording fails, the vendor app never notices. The re
 How (Windows): pktmon only lets administrators record, so the helper (never elevated) starts tools/netcap_worker.py ONCE per
 session through Windows' permission prompt — the tester's one "Allow recording" — and tells it on / off / cut / quit through a
 control file. The worker records only the NovaStar ports (PORTS: pktmon allows 32 single-port filters), whole packets, one copy
-per network adapter, into diagnostics/netcap-work/<session>/run<N>/; when the vendor app closes it stops and converts to .pcapng.
+per network adapter, into diagnostics/netcap-work/<session>/run<N>/; every SAVE_EVERY_S while it records (and for Report a
+problem) it saves what it has so far without stopping for long (a cut), and when the vendor app closes it stops; each part is
+converted to .pcapng.
 The helper moves each .pcapng to diagnostics/<day>/vendor/captures/ and decodes it next to it into the recorder's .nwl
 (wirelog.from_capture: Tools ▸ Diagnostics opens it, Report a problem carries it). Each record says which program on this
 computer it was (app: NovaLCT / VMP / Unico / Open Nova …, from Windows' connection table, sampled while recording).
@@ -19,7 +21,8 @@ The coordinator (run(), a helper thread like tools/usbauto.py) looks every POLL_
   off / idle      no NovaStar app open (or OPENNOVA_NET_CAPTURE=0, or Linux): nothing shown
   needs-consent   NovaLCT / VMP / Unico open, not allowed yet this session: the line offers "Allow recording"
   asking          Windows' prompt (or the Mac's password dialog) is up
-  starting / recording   the worker records (from the moment the app is seen; it goes on while the app stays open)
+  starting / recording   the worker records (from the moment the app is seen; it goes on while the app stays open), and
+                  saves what it has every SAVE_EVERY_S ("· saved 14:05" on the line): nothing needs closing
   saving          the app closed: the recording is stopped, converted and decoded
   saved           done (shown a few minutes): the files are in vendor/captures
   refused         the prompt was answered No: not asked again this session (start Open Nova again)
@@ -58,6 +61,11 @@ POLL_S = 2.5
 PART_MB = 32             # one recorded file at most (each is decoded into memory: keep it modest)
 MAX_MB = 4000            # one recording stops by itself beyond this
 SAVED_SHOW_S = 300       # "recording saved" stays on the line this long
+# User, 2026-12-02: "i shouldnt need to close nova or vmp to get the recording to save". While it records, what is recorded
+# so far is saved this often (a cut: the worker restarts the recorder into a new file first, then converts the old one), so
+# Tools ▸ Diagnostics and a report have it with NovaLCT / VMP / Unico and Open Nova still open, and closing Open Nova's
+# window (which can't wait for a save) loses at most these last minutes until its next start picks them up.
+SAVE_EVERY_S = 120
 # the apps whose being open starts a recording (their services — UCenter, XCenter — run all the time and don't)
 APP_EXES = {'novalct.exe': 'NovaLCT', 'novalct lite.exe': 'NovaLCT Lite', 'vmp.exe': 'VMP', 'unico.exe': 'Unico'}
 MAC_APPS = {'NovaLCT': 'NovaLCT', 'VMP': 'VMP', 'Coex VMP': 'VMP', 'Unico': 'Unico'}
@@ -250,6 +258,7 @@ class Coordinator:
         self.ws = None              # the worker's last worker.json
         self.want = 'off'
         self.cut, self.retry = 0, 0
+        self.cut_at, self.cut_why = None, ''   # when what was recorded so far was last saved (None: not recording)
         self.imported = set()       # converted files already taken
         self.importing = 0
         self.saved = None           # {at, files, records}
@@ -266,7 +275,7 @@ class Coordinator:
     def _control(self, want):
         self.want = want
         if self.dir:
-            try: _write_json(os.path.join(self.dir, 'control.json'), {'want': want, 'cut': self.cut, 'retry': self.retry, 'at': self.env.now()})
+            try: _write_json(os.path.join(self.dir, 'control.json'), {'want': want, 'cut': self.cut, 'why': self.cut_why, 'retry': self.retry, 'at': self.env.now()})
             except OSError as e: self.error = str(e)
 
     # ---- one look
@@ -319,13 +328,22 @@ class Coordinator:
                 return self._launch()
             if self.want != 'on': self._control('on')
             st = ws.get('state')
-            if st == 'capturing': return self._set('recording')
+            if st == 'capturing':
+                if self.cut_at is None: self.cut_at = env.now()
+                elif env.now() - self.cut_at >= SAVE_EVERY_S and ws.get('cut') == self.cut and not self.importing and ws.get('bytes'):
+                    self.cut += 1; self.cut_at = env.now()
+                    self.cut_why = 'saved every %d minutes while it records' % max(1, SAVE_EVERY_S // 60)
+                    self._control('on')
+                    env.mark('saving what is recorded so far (every %d min; %s stays open)' % (max(1, SAVE_EVERY_S // 60), ', '.join(self.names)))
+                return self._set('recording')
+            self.cut_at = None
             if st == 'busy': self.error = ws.get('error', ''); return self._set('busy')
             if st in ('failed', 'full') and ws.get('retried', 0) == self.retry:   # the worker runs; "Allow recording" = try again
                 self.error = ws.get('error', '')
                 return self._set('failed')
             return self._set('starting')
         # no NovaStar app open
+        self.cut_at = None
         if running and self.want != 'off': self._control('off')
         st = ws.get('state') if running else None
         if st in ('capturing', 'converting') or self.importing: return self._set('saving')
@@ -415,7 +433,7 @@ class Coordinator:
         with self.lock:
             if self.state != 'recording' or self.handle is None: return {'ok': True, 'flushed': False}
             n0 = len(((self.ws or {}).get('converted')) or [])
-            self.cut += 1; self._control('on')
+            self.cut += 1; self.cut_at = self.env.now(); self.cut_why = 'a problem report'; self._control('on')
             self.env.mark('saving what is recorded so far (a problem report)')
         t0 = time.time()
         while time.time() - t0 < timeout:
@@ -448,8 +466,12 @@ class Coordinator:
             'Type your password: the recorder (tcpdump) needs it.' if mac else 'Click Yes (it names Python: Open Nova’s recorder).'
         elif st == 'starting': say = '%s · starting the recording…' % isopen
         elif st == 'recording':
-            say = '%s · recording%s' % (isopen, ' (%s)' % _mb(ws.get('bytes') or 0) if ws.get('bytes') else '')
-            tip = 'Open Nova listens; %s talks to the processors as always. When it closes the recording is saved (Tools ▸ Diagnostics) and goes into Report a problem.' % who
+            sv = self.saved or {}
+            say = '%s · recording%s%s' % (isopen, ' (%s)' % _mb(ws.get('bytes') or 0) if ws.get('bytes') else '',
+                                          ' · saved %s' % time.strftime('%H:%M', time.localtime(sv['at']))
+                                          if sv.get('at') and self.env.now() - sv['at'] < 3 * SAVE_EVERY_S else '')
+            tip = ('Open Nova listens; %s talks to the processors as always. What is recorded is saved every %d minutes as it goes '
+                   '(Tools ▸ Diagnostics) and goes into Report a problem: nothing needs closing.') % (who, max(1, SAVE_EVERY_S // 60))
         elif st == 'saving': say = 'Saving the %s recording…' % who
         elif st == 'saved':
             s = self.saved or {}

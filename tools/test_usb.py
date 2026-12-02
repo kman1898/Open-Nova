@@ -156,11 +156,12 @@ def install(devs):
     fake = FakeLibusb(devs)
     real = ctypes.CDLL, getattr(ctypes, 'WinDLL', None)
     ctypes.CDLL = lambda path: fake
-    if real[1]: ctypes.WinDLL = lambda path: fake
+    ctypes.WinDLL = lambda path: fake      # also off Windows: the messages test below pretends to be Windows (sys.platform win32)
     try: lib = novalink._Libusb('fake-libusb')
     finally:
         ctypes.CDLL = real[0]
         if real[1]: ctypes.WinDLL = real[1]
+        else: del ctypes.WinDLL
     fake.lib = lib
     novalink._LIBUSB[:] = [lib]
     novalink._LIBUSB0[:] = [None]                       # no libusb0.dll (a real one in System32 is never used here)

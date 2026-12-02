@@ -115,7 +115,8 @@ helper run's recordings, the writes table has the action of each write, and the 
   after the action, a capture filter that's too narrow (use only `host <ip>`), or a switch between the computer and the
   processor while capturing on a third computer (it only sees its own traffic without a mirror port).
 - Import reassembles TCP in order, drops retransmissions, marks gaps ("capture gap: N bytes missing"), and decodes
-  NovaStar frames on any port; HTTP request / status lines on other streams are listed. The processor is the side on
+  NovaStar frames on any port; HTTP on other streams whole (each request with its answer, both bodies, headers with
+  secrets masked; chunked / gzip unpacked), then WebSocket frames. The processor is the side on
   TCP 5200–5232 (else the side the first request went to); request frames from it are echoes.
 
 ## Tests

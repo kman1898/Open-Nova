@@ -114,9 +114,9 @@ and says what is missing.
 not recorded yet* with **Allow recording**. Click it once and answer **Yes** to Windows (it names Python: Open Nova's
 recorder). From then on, until you close Open Nova, everything those apps say to your processors is recorded: build your
 whole show in NovaLCT as usual. Open Nova only listens (Windows' own packet recorder, the way Wireshark does): there is no
-second processor in NovaLCT's list and nothing in the way, and if recording fails NovaLCT doesn't notice. When the app
-closes the line says *NovaLCT recording saved*; it is in `diagnostics/<day>/vendor/captures` and goes into the next problem
-report (a long session is bigger than the report's e-mail limit: then send the `diagnostics` folder, zipped). On a Mac
+second processor in NovaLCT's list and nothing in the way, and if recording fails NovaLCT doesn't notice. What is recorded
+is saved every 2 minutes as it goes (the line says *· saved 14:05*), so nothing needs closing: it is in
+`diagnostics/<day>/vendor/captures` and goes into the next problem report (a long session is bigger than the report's e-mail limit: then send the `diagnostics` folder, zipped). On a Mac
 macOS asks for your password once instead (untested yet).
 
 **Tools ▸ Vendor Apps…** has more (details: `VENDOR_CAPTURE.md`):

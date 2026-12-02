@@ -127,6 +127,55 @@ sp = [r for r in wirelog.from_capture(split) if r['kind'] == 'tg']
 ok(len(sp) == 1 and sp[0]['hex'] == f1.hex(), 'a frame split over two packets, one retransmitted, is put back together once')
 
 
+# ---- HTTP in a capture (VMP / Unico seen passively): whole messages, each request with its answer (until 2026-12 only
+# the request / status lines were kept, so a tester's VMP session arrived without its bodies)
+import gzip   # noqa: E402
+def tcp4(t, a, b, sp, dp, seq, payload):
+    return wirelog._pkt(t, a, b, 6, struct.pack('!HHIIBBHHH', sp, dp, seq, 0, 5 << 4, 0x18, 65535, 0, 0) + payload)
+PC, MXIP = b'\x0a\x0b\x0c\x01', b'\x0a\x0b\x0c\x0d'           # 10.11.12.1 (the computer), 10.11.12.13 (the MX)
+put = b'{"cabinetIDs":[1,2,3],"password":"hunter2"}'
+r1 = b'PUT /api/v1/device/correctionop/cabinets/modulecoefficient HTTP/1.1\r\nHost: 10.11.12.13:8001\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n' % len(put) + put
+a1 = b'{"code":0,"data":{"result":[1,2]}}'
+s1 = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n' % len(a1) + a1
+r2 = b'GET /api/v1/device/cabinet HTTP/1.1\r\nHost: 10.11.12.13:8001\r\nApplication-Id: OpenNova_test\r\n\r\n'
+g = gzip.compress(b'{"code":0,"data":[{"id":7}]}')
+s2 = b'HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n' + b'%x\r\n' % 5 + g[:5] + b'\r\n' + b'%x\r\n' % (len(g) - 5) + g[5:] + b'\r\n0\r\n\r\n'
+r3 = b'GET /api/v1/screen HTTP/1.1\r\nHost: 10.11.12.13:8001\r\n\r\n'
+up = b'GET /ws HTTP/1.1\r\nHost: 10.11.12.13:8001\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'
+ups = b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'
+txt = b'{"eventType":"capacityChange"}'
+mk = b'\x01\x02\x03\x04'
+wtx = bytes([0x81, 0x80 | len(txt)]) + mk + bytes(x ^ mk[i % 4] for i, x in enumerate(txt))
+wrx = bytes([0x81, len(txt)]) + txt
+cap = struct.pack('<IHHiIII', 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+cap += tcp4(10.0, PC, MXIP, 51000, 8001, 1, r1[:40]) + tcp4(10.01, PC, MXIP, 51000, 8001, 41, r1[40:])        # a request split in two
+cap += tcp4(10.2, MXIP, PC, 8001, 51000, 1, s1[:30]) + tcp4(10.21, MXIP, PC, 8001, 51000, 1, s1[:30])          # a retransmission
+cap += tcp4(10.22, MXIP, PC, 8001, 51000, 31, s1[30:])
+cap += tcp4(11.0, PC, MXIP, 51000, 8001, 1 + len(r1), r2)                                                       # keep-alive: a 2nd call
+cap += tcp4(11.1, MXIP, PC, 8001, 51000, 1 + len(s1), s2)
+cap += tcp4(12.0, PC, MXIP, 51001, 8001, 1, r3)                                                                  # never answered
+cap += tcp4(13.0, PC, MXIP, 51002, 8001, 1, up) + tcp4(13.1, MXIP, PC, 8001, 51002, 1, ups)
+cap += tcp4(13.2, PC, MXIP, 51002, 8001, 1 + len(up), wtx) + tcp4(13.3, MXIP, PC, 8001, 51002, 1 + len(ups), wrx)
+hc = wirelog.from_capture(cap)
+hh = [r for r in hc if r['kind'] == 'http']
+ok(len(hh) == 4, 'each request becomes one http record (4), not one per request / status line: %s' % [(r['method'], r['url'][-30:], r['status']) for r in hh])
+m1 = next((r for r in hh if r['url'].endswith('/modulecoefficient')), {})
+ok(m1.get('method') == 'PUT' and m1.get('status') == 200 and m1.get('link') == '10.11.12.13:8001' and m1.get('cli') == '10.11.12.1:51000'
+   and '"cabinetIDs":[1,2,3]' in (m1.get('req') or {}).get('text', '') and (m1.get('resp') or {}).get('text') == a1.decode() and m1.get('ms') == 200.0,
+   'a split request with its answer (retransmission dropped): both bodies whole, status, ms: %s' % {k: m1.get(k) for k in ('method', 'status', 'ms')})
+ok('hunter2' not in json.dumps(m1), 'a password in a captured body is masked, as in the relay')
+m2 = next((r for r in hh if r['url'].endswith('/device/cabinet')), {})
+ok((m2.get('resp') or {}).get('text') == '{"code":0,"data":[{"id":7}]}' and m2.get('ours') is True,
+   'keep-alive: the 2nd call pairs with the 2nd answer; chunked + gzip unpacked; Open Nova’s own call marked ours')
+m3 = next((r for r in hh if r['url'].endswith('/screen')), {})
+ok(m3.get('status') is None and m3.get('error') == 'no answer in the capture', 'a request the capture never saw answered is kept, without a status')
+ws = [r for r in hc if r['kind'] == 'ws']
+ok([(r['dir'], r.get('text')) for r in ws] == [('tx', txt.decode()), ('rx', txt.decode())] and all(r['link'] == '10.11.12.13:8001' for r in ws),
+   'after the 101 the WebSocket frames (the masked one unmasked) are recorded both ways: %s' % [(r['dir'], r.get('text')) for r in ws])
+rt = wirelog.from_capture(wirelog.to_pcap([dict(r, seq=i + 1) for i, r in enumerate(hh[:2])]))
+ok([(r['method'], r['url'], r['status'], (r.get('resp') or {}).get('text')) for r in rt if r['kind'] == 'http'] ==
+   [(r['method'], r['url'], r['status'], (r.get('resp') or {}).get('text')) for r in hh[:2]], 'http records -> .pcap -> back: the same calls and bodies')
+
 # ---- H series echoes (live, 2026-10-11: a broadcast write comes back as sent; a request for a sending card that isn't
 # there comes back with the sending-card byte changed, 01 -> FA, checksum redone) - recorded as 'echo', not 'junk'
 def resum(b):

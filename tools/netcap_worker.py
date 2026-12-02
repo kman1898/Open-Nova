@@ -17,7 +17,8 @@ control file only says on / off / cut / quit):
     per network adapter, a new file every <MB>)
   - "off": pktmon stop, each .etl -> .pcapng (pktmon etl2pcap; the .etl, our own temporary file, goes once its .pcapng is
     written), filters removed. The helper picks the .pcapng files up (worker.json "converted") and decodes them.
-  - "cut": off + on (Report a problem while recording: what is recorded so far goes into the report)
+  - "cut": save what is recorded so far while the recording goes on (every few minutes, and Report a problem): pktmon
+    restarts into a new run first and the old run is converted after (win_cut), so nothing waits on the conversion
   - "quit", or the helper's process gone (Open Nova closed or crashed): off, then exit. pktmon is never left running.
 Status: <dir>/worker.json (rewritten whole, atomically), a log: <dir>/worker.log. Stdlib only, run with python -I.
 """
@@ -141,15 +142,18 @@ def filters_on():
     return n
 
 
-def win_start():
+def win_start(keep_filters=False):
+    """keep_filters: a cut — the port filters set for the run before are still there (pktmon stop leaves them), so the
+    recorder is back after one call instead of 30 or so."""
     S['run'] += 1
     run = os.path.join(A['dir'], 'run%d' % S['run']); os.makedirs(run, exist_ok=True)
-    n = filters_on()
+    n = S.get('filters', 0) if keep_filters and S.get('filters') else filters_on()
+    S['filters'] = n
     if not n: S['state'], S['error'] = 'failed', 'no packet filter could be set'; log(S['error']); return False
     rc, out = pm('start', '--capture', '--comp', 'nics', '--pkt-size', '0', '-f', os.path.join(run, 'nova.etl'),
                  '-s', str(int(A.get('partmb') or 32)), '-m', 'multi-file', timeout=60)
     if rc != 0:
-        pm('filter', 'remove')
+        pm('filter', 'remove'); S['filters'] = 0
         low = out.lower()
         S['state'] = 'busy' if 'already' in low or 'in use' in low else 'failed'
         S['error'] = out[-400:] or 'pktmon start: exit code %s' % rc
@@ -173,11 +177,26 @@ def convert(run):
     return done
 
 
+def win_cut(why):
+    """Save what is recorded so far while the recording goes on (every few minutes, and Report a problem): pktmon stops and
+    starts again into a new run straight away, and only then is the old run converted, so the gap is just the stop + start
+    (about a second), not the conversion."""
+    old = S['runDir']
+    rc, out = pm('stop', timeout=120)
+    log('pktmon stop (%s): %s' % (why, (out.splitlines() or [''])[-1][:200]))
+    S['runDir'], S['bytes'] = '', 0
+    win_start(keep_filters=True); save()
+    if old:
+        conv = convert(old)
+        S['converted'] = (S['converted'] + conv)[-200:]
+        log('converted %d file(s) from %s' % (len(conv), os.path.basename(old)))
+
+
 def win_stop(why):
     S['state'] = 'converting'; save()
     rc, out = pm('stop', timeout=120)
     log('pktmon stop (%s): %s' % (why, (out.splitlines() or [''])[-1][:200]))
-    pm('filter', 'remove')
+    pm('filter', 'remove'); S['filters'] = 0
     run = S['runDir']
     if run:
         conv = convert(run)
@@ -207,7 +226,7 @@ def win_main():
         conv = convert(etl_dir_of(path))
         S['converted'] = conv
     recover()
-    return loop(win_start, win_stop, win_bytes, win_alive)
+    return loop(win_start, win_stop, win_bytes, win_alive, win_cut)
 
 
 def win_bytes():
@@ -287,7 +306,7 @@ def mac_alive():
 
 
 # ------------------------------------------------------------------ the loop (both)
-def loop(start, stop, nbytes, alive):
+def loop(start, stop, nbytes, alive, cutfn=None):
     S['state'] = 'idle'; save()
     last_cut, maxb = None, int(A.get('maxmb') or 4000) << 20
     try:
@@ -304,7 +323,10 @@ def loop(start, stop, nbytes, alive):
                 if S['state'] not in ('failed', 'full') or c.get('retry') != S.get('retried'):
                     S['retried'] = c.get('retry'); start()
             elif want == 'off' and capturing: stop('the vendor app closed')
-            elif capturing and cut != last_cut: stop('cut for a report'); start()
+            elif capturing and cut != last_cut:
+                why = 'cut: %s' % (c.get('why') or 'saving what is recorded so far')
+                if cutfn: cutfn(why)
+                else: stop(why); start()
             elif capturing and not alive():
                 log('recording ended by someone else'); stop('ended outside Open Nova'); S['state'] = 'failed'; S['error'] = 'the recorder was stopped outside Open Nova'
             elif capturing:
@@ -324,13 +346,14 @@ def main(argv):
     if not A.get('dir'): print('netcap_worker: --dir is needed (tools/netcap.py starts this)'); return 2
     os.makedirs(A['dir'], exist_ok=True)
     A.setdefault('pktmon', os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'pktmon.exe'))
+    S['backend'] = A.get('backend') or S['backend']     # tests: --backend pktmon with a stand-in on any system
     log('worker %d started (%s), helper pid %s' % (os.getpid(), S['backend'], A.get('parent')))
     try:
-        if IS_WIN: return win_main()
+        if S['backend'] == 'pktmon': return win_main()
         return loop(mac_start, mac_stop, mac_bytes, mac_alive)
     except Exception as e:  # noqa: BLE001 - say why, and never leave pktmon running
         S['state'], S['error'] = 'failed', '%s: %s' % (type(e).__name__, e); log('error: ' + S['error'])
-        if IS_WIN and S['runDir']:
+        if S['backend'] == 'pktmon' and S['runDir']:
             try: pm('stop'); pm('filter', 'remove')
             except Exception: pass  # noqa: BLE001
         save()

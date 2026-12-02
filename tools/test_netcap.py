@@ -178,7 +178,7 @@ class Fake(N.Env):
         self.launches += 1
         if self.uac == 'no': return {'ok': False, 'state': 'refused', 'error': 'Windows’ prompt was answered No'}
         args = [sys.executable, '-I', N.WORKER, '--dir', d, '--parent', str(self.parent or os.getpid()), '--ports', ','.join(map(str, N.PORTS)),
-                '--partmb', '32', '--pktmon', STANDIN]
+                '--partmb', '32', '--pktmon', STANDIN, '--backend', 'pktmon']     # the pktmon stand-in on Linux / macOS CI too
         p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=open(os.path.join(TMP, 'worker_err.txt'), 'a'))
         return {'ok': True, 'handle': p}
 
@@ -193,7 +193,11 @@ def until(c, cond, secs=20.0, what=''):
         s = c.tick()
         if cond(s): return s
         time.sleep(0.25)
-    print('   (timed out waiting for %s: state %s, worker %s, error %s)' % (what, c.state, (c.ws or {}).get('state'), c.error))
+    print('   (timed out waiting for %s: state %s, worker %s, error %s, launching %s, handle %s)' % (what, c.state, (c.ws or {}).get('state'), c.error, c.launching, c.handle))
+    for p in ([os.path.join(c.dir, 'worker.log')] if c.dir else []) + [os.path.join(TMP, 'worker_err.txt')]:   # why, on a CI runner
+        try:
+            with open(p, encoding='utf-8', errors='replace') as f: print('   %s: %s' % (os.path.basename(p), f.read()[-1500:].replace('\n', '\n      ')))
+        except OSError: pass
     return c.status()
 
 
@@ -263,6 +267,19 @@ def t_consent_and_record():
     env.procs = [LCT]
     s = until(c, lambda s: s['state'] == 'recording', what='recording again')
     ok(s['state'] == 'recording' and env.launches == 1, 'NovaLCT opened again: recording again without a new prompt')
+    # saved as it goes, nothing closed (user, 2026-12-02: "i shouldnt need to close nova or vmp to get the recording to save")
+    keep, N.SAVE_EVERY_S = N.SAVE_EVERY_S, 1
+    try:
+        n0, calls0 = len(captures()), len(pm_state()['calls'])
+        s = until(c, lambda s: len(captures()) > n0 and not c.importing, 30, 'a save while recording')
+        ok(len(captures()) > n0 and s['state'] == 'recording' and pm_state()['running'],
+           'while NovaLCT stays open, what is recorded so far is saved by itself (%d new files) and the recording goes on' % (len(captures()) - n0))
+        cl = [x.split(' ')[0] for x in pm_state()['calls'][calls0:]]
+        ok(cl[:2] == ['stop', 'start'] and 'etl2pcap' in cl and cl.index('start') < cl.index('etl2pcap') and 'filter' not in cl[:cl.index('etl2pcap')],
+           'a save is stop + start straight away (the port filters kept), the old part converted after: %s' % cl[:6])
+        ok(' · saved ' in c.say, 'the line says when it last saved: "%s"' % c.say)
+    finally:
+        N.SAVE_EVERY_S = keep
     # Report a problem while recording
     n0 = len(captures())
     r = c.flush(30)
@@ -303,8 +320,9 @@ def t_vmp():
     ann = [r for r in recs if r['kind'] == 'udp']
     ok(len(ann) == 1 and ann[0]['proto'] == 'coex' and '"apiPort":8001' in ann[0].get('text', ''), 'the MX’s announcement (UDP 54622) decoded once, as COEX: %s' % [(r['proto'], r.get('text', '')[:40]) for r in ann])
     http = [r for r in recs if r['kind'] == 'http']
-    ok(len(http) == 2 and http[0]['url'].startswith('GET /api/v1/device/hw') and http[0]['link'] == MX + ':8001' and http[1]['url'].startswith('HTTP/1.1 200'),
-       'VMP’s REST call on 8001 and its answer decoded: %s' % [r['url'][:40] for r in http])
+    ok(len(http) == 1 and http[0]['method'] == 'GET' and http[0]['url'] == 'http://%s:8001/api/v1/device/hw' % MX and http[0]['link'] == MX + ':8001'
+       and http[0]['status'] == 200 and (http[0].get('resp') or {}).get('text', '').startswith('{'),
+       'VMP’s REST call on 8001 decoded with its answer, body and all: %s' % [(r['method'], r['url'][:50], r.get('status')) for r in http])
     ok(all(r.get('app') == 'VMP' for r in http), 'each says it was VMP: %s' % [r.get('app') for r in http])
     ok(not any(':9001' in str(r.get('link', '')) for r in recs), '9001 (HTTPS) is in the .pcapng but not readable: no records from it')
     c.quit()
