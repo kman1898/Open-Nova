@@ -102,7 +102,7 @@ don't run there).
 - That the UAC prompt names Python.
 - Loopback traffic isn't seen by pktmon: a vendor app talking to a simulator on the same PC isn't recorded. Real
   processors are.
-- A long show build is bigger than Report a problem's 15 MB. Then the tester sends the `diagnostics` folder, zipped.
+- A long show build goes into Report a problem whole (no size limit); Send report uploads it.
 - USB recording (USBPcap, §0) has its own one-time **Allow USB recording**: two different recorders, two prompts.
 
 Tests: `tools/test_netcap.py`. The real worker runs against a stand-in pktmon and a fake world. No UAC, no real pktmon.

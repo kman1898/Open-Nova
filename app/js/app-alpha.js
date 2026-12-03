@@ -16,7 +16,7 @@
 //     made into one .zip by the helper (REPORT.md on top, scrubbed, optionally anonymised) in Downloads. Then: its path,
 //     Show in folder, Copy issue text (version, OS, processor families, the error; no addresses, serials or names) and,
 //     once the repository is public (version.json repoPublic), a link to the GitHub issue page (only a link: nothing is
-//     sent from here). The helper keeps the .zip small enough to e-mail and says how many files it left out.
+//     sent from here). The .zip is whole (any size); Send report uploads it to the build's link (version.json reportUpload).
 //   - An unexpected error caught (a JS error, an unhandled promise failure, a helper bug, a driver's internal error — not a
 //     processor that didn't answer): "Something went wrong — Make a report / Dismiss", once per distinct error a session,
 //     held back while a processor operation runs or a send dialog is open, never taking focus. Make a report = the report
@@ -317,8 +317,6 @@ function alphaReportOpen(pre) {
     // opt-in (app-vendor.js / tools/vendortap.py): NovaLCT / VMP / Unico's own log files, last 3 days, whole (cut only for e-mail), scrubbed
     '<label class="chk" title="NovaLCT, VMP and Unico’s own log files from this computer (last 3 days, whole; passwords and keys hidden) — Tools ▸ Vendor Apps"><input type="checkbox" id="rpVendor"' + (typeof vndLogsWanted === 'function' && vndLogsWanted() ? ' checked' : '') + '> NovaStar apps’ logs</label></div>' +
     '<label class="chk" title="Private addresses become device-A, device-B … the same in every file; your home folder becomes ~"><input type="checkbox" id="rpAnon"> Anonymise IP addresses</label>' +
-    // whole by default (every recording, log, capture: any size); ticked = under 15 MB, older files left out (listed in REPORT.md)
-    '<label class="chk" title="Under 15 MB so an e-mail takes it: the newest files first, older ones left out (REPORT.md lists them). Unticked, everything goes in whole, whatever the size."><input type="checkbox" id="rpEmail"' + (up ? '' : ' checked') + '> Small enough to e-mail</label>' +
     '<p class="hint">Passwords, tokens and logins are always left out. ' + (up ? 'Nothing is uploaded until you press <b>Send report</b>.' : 'Nothing is uploaded: you get one .zip to send' + (c ? ' to <b>' + esc(c) + '</b>' : '') + '.') + '</p>' +
     '<p id="rpMsg" class="hint" role="status"></p>',
     '<button id="alCancel">Cancel</button><span class="grow"></span><button id="alGo" class="primary">Make report</button>');
@@ -377,13 +375,13 @@ function alphaReportGo() {
   if (alpha.busy) return;
   var o = { project: $('rpProject').checked, recordings: $('rpRec').checked, logs: $('rpLogs').checked, processors: $('rpProc').checked, system: $('rpSys').checked,
     vendorLogs: !!($('rpVendor') && $('rpVendor').checked) };
-  var text = $('rpText').value, anon = $('rpAnon').checked, email = !!($('rpEmail') && $('rpEmail').checked);
+  var text = $('rpText').value, anon = $('rpAnon').checked;
   var pe = $('rpErr') && $('rpErr').value ? alphaErr.list.filter(function (e) { return String(e.id) === $('rpErr').value; })[0] : null;
   alpha.busy = true; $('alGo').disabled = true; $('rpMsg').textContent = o.processors ? 'Reading the processors (read-only)…' : 'Making the report…';
   log('report_make', { include: o, anonymise: anon, chars: text.length, error: pe ? pe.id : undefined });
   supGather({ project: o.project, logs: o.logs, state: o.logs || o.system, helper: false, readbacks: o.processors, identify: o.processors }).then(function (g) {
-    $('rpMsg').textContent = email ? 'Making the report…' : 'Making the report… everything goes in whole, so a big one can take a minute.';
-    return alphaPost('/api/hw/report', { text: text, include: o, anonymise: anon, email: email, files: g.files, summary: alphaSummary(o, g.reads), prompt: alphaErrPayload(pe) });
+    $('rpMsg').textContent = 'Making the report… everything goes in whole, so a big one can take a minute.';
+    return alphaPost('/api/hw/report', { text: text, include: o, anonymise: anon, files: g.files, summary: alphaSummary(o, g.reads), prompt: alphaErrPayload(pe) });
   }).then(function (r) {
     alpha.busy = false;
     if (!r || !r.ok) { $('alGo').disabled = false; $('rpMsg').textContent = 'The report failed: ' + ((r && r.error) || 'no answer'); return; }
@@ -392,7 +390,6 @@ function alphaReportGo() {
     $('alBody').innerHTML = '<p><b>Saved:</b> ' + esc(r.name) + ' (' + alphaKb(r.bytes) + ', ' + r.files + ' files)</p><p class="hint al-path">' + esc(r.path || r.dir) + ' — on the computer running Open Nova</p>' +
       (r.unknown ? '<p>It includes ' + r.unknown + ' processor snapshot' + (r.unknown === 1 ? '' : 's') + ' Open Nova didn’t know yet — thank you.</p>' : '') +
       (r.helperDown ? '<p class="rcv-bad">Open Nova’s hardware helper isn’t running, so the processor details are missing. The report has the rest — please send it anyway.</p>' : '') +
-      (r.leftOut ? '<p class="hint">Kept small enough to e-mail: ' + r.leftOut + ' older file' + (r.leftOut === 1 ? '' : 's') + ' left out (listed in REPORT.md).</p>' : '') +
       (up ? '<p id="rpSendMsg">Press <b>Send report</b> to upload it to ' + esc(up) + ' (upload only: nobody else there can see it), or send the file yourself' + (c ? ' to <b>' + esc(c) + '</b>' : '') + '.</p>'
           : '<p>Please send this file' + (c ? ' to <b>' + esc(c) + '</b>' : '') + '. Nothing was uploaded.</p>') +
       (gh ? '<p><a id="rpGh" href="https://github.com/kman1898/Open-Nova/issues/new/choose" target="_blank" rel="noopener noreferrer" title="Opens GitHub in your browser: paste the issue text there and attach the .zip">Open GitHub issue page</a></p>' : '');

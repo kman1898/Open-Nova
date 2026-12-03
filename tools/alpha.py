@@ -26,9 +26,9 @@ everything needed to fix it or to add a model Open Nova doesn't know yet (docs/D
                        to Downloads (or Nova/reports). Session subfolders (first-contact/, vendor/, …) go in as they are.
                        Whole by default (user, 2026-12-03: "really could be any size"): every recording, log, capture and
                        NovaStar log of the last LOG_DAYS days, streamed from disk into the zip a block of lines at a time
-                       (FileItem), so a 1 GB log never sits in memory. "Small enough to e-mail" (payload email: true) keeps
-                       it under REPORT_MAX_MB: the essentials always, then processor snapshots, the newest recordings, logs,
-                       session files, NovaStar apps' logs while they fit; REPORT.md names what was left out.
+                       (FileItem), so a 1 GB log never sits in memory. Always whole: the e-mail size choice was removed
+                       (user, 2026-12-03). payload maxMB (tests only) still caps it: the essentials always, then processor
+                       snapshots, the newest recordings, logs, session files, NovaStar apps' logs while they fit.
   upload_report(name) / upload_status()   Send report: the .zip to the Nextcloud upload-only link the build carries
                        (version.json reportUpload, make_package --upload), as WebDAV PUT, in the background with progress.
                        With "System": this computer (tools/sysdiag.py: OS, CPU, the Python, USB libraries tried, USB / COM
@@ -60,7 +60,6 @@ SETTINGS_FILE = os.environ.get('OPENNOVA_ALPHA_SETTINGS') or os.path.join(NOVA, 
 LOG_DIR = os.environ.get('OPENNOVA_HELPER_LOGS') or os.path.join(HERE, 'novalink_logs')
 DEFAULTS = {'name': 'Open Nova', 'version': '0.0.0', 'build': 'dev', 'channel': 'dev', 'readOnly': True, 'unlock': None,
             'reportContact': '', 'reportUpload': '', 'repoPublic': False, 'keepDays': 14, 'keepMB': 2048}
-REPORT_MAX_MB = 15        # "small enough to e-mail": limits are 20-25 MB and the attachment grows by a third on the way (15 -> ~20)
 REPORT_DAYS = 3           # a whole report: the recordings / session files / logs of these last days
 CONSOLE_LOG = os.environ.get('OPENNOVA_CONSOLE_LOG') or os.path.join(NOVA, 'app', 'data', 'logs', 'console.txt')   # opennova.py's copy of its window
 READ_ONLY_TEXT = 'Writing to processors is off in this alpha — Settings ▸ Alpha ▸ Allow sending'
@@ -654,7 +653,7 @@ def report_md(p, h):
     L += (h.get('machine') or []) + ([''] if h.get('machine') else [])   # this computer: CPU, Python, USB libraries, drivers, ports, firewall (sysdiag)
     L += ['## Files in this report', ''] + ['- `%s`%s' % (n, ' (binary, not scrubbed / anonymised)' if b else '') for n, b in h['files']] + ['']
     if h.get('left'):
-        L += ['## Left out (the report is kept under %d MB for e-mail)' % h.get('maxMB', REPORT_MAX_MB), '',
+        L += ['## Left out (the report was capped at %d MB)' % (h.get('maxMB') or 0), '',
               'Still on the computer that made the report; ask the tester for them if they matter.', '']
         L += ['- `%s` (%s)' % (n, _mb(b)) for n, b in h['left']] + ['']
     return '\n'.join(L)
@@ -839,14 +838,14 @@ def build_report(p, out_dir=None, helper_logs=8):
     -> {ok, name, path, dir, bytes, files, unknown, os, version, build}"""
     inc = dict({'project': True, 'recordings': True, 'logs': True, 'processors': True, 'system': True}, **(p.get('include') or {}))
     v, now = info(), datetime.datetime.now()
-    cap = REPORT_MAX_MB if p.get('email') else int(p.get('maxMB') or 0)   # 0: whole (no limit); else the e-mail size in MB
+    cap = int(p.get('maxMB') or 0)   # 0: whole, no limit (always, from the app); a cap in MB only for tests
     full = not cap
     if inc['recordings'] and 'netcap' in sys.modules:   # a vendor app being recorded now: what is recorded so far goes in too
         try: sys.modules['netcap'].flush()
         except Exception as e:  # noqa: BLE001 - the report is made anyway
             wirelog.mark('Network recording not saved before the report: %s: %s' % (type(e).__name__, e), source='vendor')
     files = [('app/' + str(f.get('name', 'x')).lstrip('/'), str(f.get('text', ''))) for f in p.get('files') or [] if f and f.get('name')]
-    extra = {'snap': [], 'rec': [], 'logs': [], 'session': [], 'vendor': []}   # in the report while they fit (REPORT_MAX_MB), in this order
+    extra = {'snap': [], 'rec': [], 'logs': [], 'session': [], 'vendor': []}   # in the report (all of them; under a maxMB cap while they fit, in this order)
     st = wirelog.status()
     down = str(p.get('helperDown') or '')   # made by the app server (app/serve.py helper_down): the helper isn't running
     sess = (_recent_recordings() if down else wirelog.session()) if inc['recordings'] else []

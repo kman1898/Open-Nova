@@ -508,7 +508,7 @@ def report_logs(days=LOG_DAYS, max_each=LOG_EACH, max_total=LOG_TOTAL, places=No
                    ', from %s' % m.group(1) if cut_ and m else '', ', %d repeated lines squeezed' % dropped if dropped else ''))
     found = sorted(set(_expand(p) for _, p in (places if places is not None else LOG_PLACES) if os.path.isdir(_expand(p))))
     head = ['# NovaStar apps’ own logs', '', ('The last %d days, newest first, every file whole; passwords, tokens and licence keys hidden.' % days) if whole else
-            'The last %d days, newest first, at most %d MB per file and %d MB in all (the report made small enough to e-mail); passwords, '
+            'The last %d days, newest first, at most %d MB per file and %d MB in all (a capped report); passwords, '
             'tokens and licence keys hidden. In a big log, a line that keeps repeating is kept %d times a minute and the rest counted '
             '("[Open Nova: the line … N more times in …]"), so the file reaches further back.' % (days, max_each >> 20, max_total >> 20, LOG_REPEATS), '', 'Folders searched: ' + (', '.join(found) or 'none found'), '',
             '| File | Changed | Bytes | In the report |', '|---|---|---|---|']

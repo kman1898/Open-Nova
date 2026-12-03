@@ -107,7 +107,6 @@ When Open Nova meets a processor it doesn't know yet, it keeps a small snapshot 
    minute.
 4. Press **Send report**: it uploads the file to our upload-only folder (nobody else there can see it), with progress.
    Nothing is uploaded until you press it. No internet? Send the file later yourself, to the address shown in the dialog.
-   Need to e-mail it? Tick **Small enough to e-mail** before Make report: it stays under 15 MB (older files left out).
 
 The report starts with `REPORT.md`, a readable summary: you can open the zip and check what is in it before you send it.
 If the black window says the hardware helper didn't start or stopped, the app stays open: Report a problem still works

@@ -319,7 +319,7 @@ ok('## Left out' in md3 and 'old-capture.bin' in md3.split('## Left out')[1] and
    'REPORT.md lists what was left out; REPORT.md and the app files always go in')
 ok('the app uses 8766 instead' in T3.get('logs/console.txt', b'').decode('utf-8'), 'the start window\'s text (console.txt) is in the report')
 rep3e = post('/api/hw/report', dict(payload, anonymise=False, email=True))
-ok(rep3e.get('ok') and not rep3e.get('whole') and rep3e['bytes'] < alpha.REPORT_MAX_MB * 1024 * 1024, '"Small enough to e-mail": the %d MB cap, not whole' % alpha.REPORT_MAX_MB)
+ok(rep3e.get('ok') and rep3e.get('whole') and not rep3e.get('leftOut'), 'no e-mail size any more: an old "email" flag still makes a whole report')
 for pth in (big_old, big_new): os.remove(pth)
 
 # whole (the default, any size): big files streamed from disk, whole, scrubbed and anonymised a block at a time
