@@ -2443,7 +2443,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post(self, body):
         if self.path.startswith('/api/hw/diag/'): return self._diag(body)
-        if self.path.startswith('/api/hw/alpha/') or self.path == '/api/hw/report': return self._alpha(body)
+        if self.path.startswith('/api/hw/alpha/') or self.path in ('/api/hw/report', '/api/hw/report/upload', '/api/hw/report/upload-status'): return self._alpha(body)
         if self.path.startswith('/api/hw/vendor/'): return self._vendor(body)   # Tools ▸ Vendor apps (vendortap.py): sends nothing of its own
         if self.path.startswith('/api/hw/net/'): return self._net(body)          # Settings ▸ Network (netif.py): this computer's interfaces
         no = alpha.gate(self.path, body)       # the read-only alpha: writes need the browser's unlock (tools/alpha.py)
@@ -2673,6 +2673,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == '/api/hw/alpha/first-contact':
                 return self._json(200, alpha.first_contact(body.get('key') or 'unknown', body.get('reason') or '', body.get('data'), body.get('host'), body.get('family') or ''))
             if p == '/api/hw/report': return self._json(200, alpha.build_report(body))
+            if p == '/api/hw/report/upload': return self._json(200, alpha.upload_report(str(body.get('name') or '')))   # Send report (the tester's click)
+            if p == '/api/hw/report/upload-status': return self._json(200, alpha.upload_status())
             if p == '/api/hw/alpha/reveal':                  # this computer only (the helper listens on 127.0.0.1)
                 path = alpha.report_path(body['name']) if body.get('name') else alpha.report_dir()
                 alpha.reveal(path); return self._json(200, {'ok': True, 'path': path})

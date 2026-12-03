@@ -295,8 +295,10 @@ DRV.discoverAll = function (opts) { return ALPHA_DISCOVER(opts).then(function (a
 // pre = an error caught (alphaErr.list) to preselect; the menu's click event is not one.
 // Where reports go (version.json reportContact; the page's own copy when the helper is away), '' for a build without one.
 function alphaContact() { var c = String(((alpha.st && alpha.st.reportContact) || (alpha.ver && alpha.ver.reportContact) || '')).trim(); return c && c.charAt(0) !== '(' ? c : ''; }
+// Send report: the server the build's upload link is on ('' = none: the tester sends the .zip themselves). The link itself stays in the helper.
+function alphaUploadTo() { return String((alpha.st && alpha.st.uploadTo) || '').trim(); }
 function alphaReportOpen(pre) {
-  var c = alphaContact();
+  var c = alphaContact(), up = alphaUploadTo();
   pre = pre && pre.message != null && pre.id ? pre : null;
   alpha.mode = 'report';
   var box = function (id, label, tip) { return '<label class="chk" title="' + esc(tip) + '"><input type="checkbox" id="' + id + '" checked> ' + esc(label) + '</label>'; };
@@ -312,10 +314,12 @@ function alphaReportOpen(pre) {
     box('rpLogs', 'Logs', 'Open Nova’s own logs: what you clicked, what happened') +
     box('rpProc', 'Processor info', 'Models, IDs, firmware, receiving cards, links, what the search found — read from the processors now, nothing written') +
     box('rpSys', 'System', 'OS, CPU, browser and Python; USB / COM drivers and libraries; the firewall’s rules for Open Nova’s Python; which programs use the search ports; the start window’s text; your name / contact from the intro') +
-    // opt-in (app-vendor.js / tools/vendortap.py): NovaLCT / VMP / Unico's own log files, last 3 days, capped, scrubbed
-    '<label class="chk" title="NovaLCT, VMP and Unico’s own log files from this computer (last 3 days, at most 40 MB, passwords and keys hidden) — Tools ▸ Vendor Apps"><input type="checkbox" id="rpVendor"' + (typeof vndLogsWanted === 'function' && vndLogsWanted() ? ' checked' : '') + '> NovaStar apps’ logs</label></div>' +
+    // opt-in (app-vendor.js / tools/vendortap.py): NovaLCT / VMP / Unico's own log files, last 3 days, whole (cut only for e-mail), scrubbed
+    '<label class="chk" title="NovaLCT, VMP and Unico’s own log files from this computer (last 3 days, whole; passwords and keys hidden) — Tools ▸ Vendor Apps"><input type="checkbox" id="rpVendor"' + (typeof vndLogsWanted === 'function' && vndLogsWanted() ? ' checked' : '') + '> NovaStar apps’ logs</label></div>' +
     '<label class="chk" title="Private addresses become device-A, device-B … the same in every file; your home folder becomes ~"><input type="checkbox" id="rpAnon"> Anonymise IP addresses</label>' +
-    '<p class="hint">Passwords, tokens and logins are always left out. Nothing is uploaded: you get one .zip to send' + (c ? ' to <b>' + esc(c) + '</b>' : '') + '.</p>' +
+    // whole by default (every recording, log, capture: any size); ticked = under 15 MB, older files left out (listed in REPORT.md)
+    '<label class="chk" title="Under 15 MB so an e-mail takes it: the newest files first, older ones left out (REPORT.md lists them). Unticked, everything goes in whole, whatever the size."><input type="checkbox" id="rpEmail"' + (up ? '' : ' checked') + '> Small enough to e-mail</label>' +
+    '<p class="hint">Passwords, tokens and logins are always left out. ' + (up ? 'Nothing is uploaded until you press <b>Send report</b>.' : 'Nothing is uploaded: you get one .zip to send' + (c ? ' to <b>' + esc(c) + '</b>' : '') + '.') + '</p>' +
     '<p id="rpMsg" class="hint" role="status"></p>',
     '<button id="alCancel">Cancel</button><span class="grow"></span><button id="alGo" class="primary">Make report</button>');
   $('alCancel').onclick = alphaDlgClose; $('alGo').onclick = alphaReportGo;
@@ -373,26 +377,29 @@ function alphaReportGo() {
   if (alpha.busy) return;
   var o = { project: $('rpProject').checked, recordings: $('rpRec').checked, logs: $('rpLogs').checked, processors: $('rpProc').checked, system: $('rpSys').checked,
     vendorLogs: !!($('rpVendor') && $('rpVendor').checked) };
-  var text = $('rpText').value, anon = $('rpAnon').checked;
+  var text = $('rpText').value, anon = $('rpAnon').checked, email = !!($('rpEmail') && $('rpEmail').checked);
   var pe = $('rpErr') && $('rpErr').value ? alphaErr.list.filter(function (e) { return String(e.id) === $('rpErr').value; })[0] : null;
   alpha.busy = true; $('alGo').disabled = true; $('rpMsg').textContent = o.processors ? 'Reading the processors (read-only)…' : 'Making the report…';
   log('report_make', { include: o, anonymise: anon, chars: text.length, error: pe ? pe.id : undefined });
   supGather({ project: o.project, logs: o.logs, state: o.logs || o.system, helper: false, readbacks: o.processors, identify: o.processors }).then(function (g) {
-    $('rpMsg').textContent = 'Making the report…';
-    return alphaPost('/api/hw/report', { text: text, include: o, anonymise: anon, files: g.files, summary: alphaSummary(o, g.reads), prompt: alphaErrPayload(pe) });
+    $('rpMsg').textContent = email ? 'Making the report…' : 'Making the report… everything goes in whole, so a big one can take a minute.';
+    return alphaPost('/api/hw/report', { text: text, include: o, anonymise: anon, email: email, files: g.files, summary: alphaSummary(o, g.reads), prompt: alphaErrPayload(pe) });
   }).then(function (r) {
     alpha.busy = false;
     if (!r || !r.ok) { $('alGo').disabled = false; $('rpMsg').textContent = 'The report failed: ' + ((r && r.error) || 'no answer'); return; }
-    alpha.report = r; log('report_saved', { file: r.name, bytes: r.bytes, files: r.files, unknown: r.unknown });
-    var c = alphaContact(), gh = !!(alpha.st && alpha.st.repoPublic);   // the GitHub link only once the repository is public (a 404 before)
+    alpha.report = r; log('report_saved', { file: r.name, bytes: r.bytes, files: r.files, unknown: r.unknown, whole: !!r.whole });
+    var c = alphaContact(), gh = !!(alpha.st && alpha.st.repoPublic), up = r.uploadTo || alphaUploadTo();   // the GitHub link only once the repository is public (a 404 before)
     $('alBody').innerHTML = '<p><b>Saved:</b> ' + esc(r.name) + ' (' + alphaKb(r.bytes) + ', ' + r.files + ' files)</p><p class="hint al-path">' + esc(r.path || r.dir) + ' — on the computer running Open Nova</p>' +
       (r.unknown ? '<p>It includes ' + r.unknown + ' processor snapshot' + (r.unknown === 1 ? '' : 's') + ' Open Nova didn’t know yet — thank you.</p>' : '') +
       (r.helperDown ? '<p class="rcv-bad">Open Nova’s hardware helper isn’t running, so the processor details are missing. The report has the rest — please send it anyway.</p>' : '') +
       (r.leftOut ? '<p class="hint">Kept small enough to e-mail: ' + r.leftOut + ' older file' + (r.leftOut === 1 ? '' : 's') + ' left out (listed in REPORT.md).</p>' : '') +
-      '<p>Please send this file' + (c ? ' to <b>' + esc(c) + '</b>' : '') + '. Nothing was uploaded.</p>' +
+      (up ? '<p id="rpSendMsg">Press <b>Send report</b> to upload it to ' + esc(up) + ' (upload only: nobody else there can see it), or send the file yourself' + (c ? ' to <b>' + esc(c) + '</b>' : '') + '.</p>'
+          : '<p>Please send this file' + (c ? ' to <b>' + esc(c) + '</b>' : '') + '. Nothing was uploaded.</p>') +
       (gh ? '<p><a id="rpGh" href="https://github.com/kman1898/Open-Nova/issues/new/choose" target="_blank" rel="noopener noreferrer" title="Opens GitHub in your browser: paste the issue text there and attach the .zip">Open GitHub issue page</a></p>' : '');
-    $('alFoot').innerHTML = '<button id="rpFolder" title="Open the folder on the computer running Open Nova">Show in folder</button><button id="rpIssue" title="A short summary for the issue: version, OS, processor families, the error — no addresses, serials or names">Copy issue text</button><button id="rpDl" title="A copy to this browser’s downloads (another computer or tablet)">Download a copy</button><span class="grow"></span><button id="alGo" class="primary">Done</button>';
+    $('alFoot').innerHTML = '<button id="rpFolder" title="Open the folder on the computer running Open Nova">Show in folder</button><button id="rpIssue" title="A short summary for the issue: version, OS, processor families, the error — no addresses, serials or names">Copy issue text</button><button id="rpDl" title="A copy to this browser’s downloads (another computer or tablet)">Download a copy</button><span class="grow"></span>' +
+      (up ? '<button id="rpSend" class="primary" title="Uploads this .zip to ' + esc(up) + ' (the build’s upload-only link)">Send report</button><button id="alGo">Done</button>' : '<button id="alGo" class="primary">Done</button>');
     $('alGo').onclick = alphaDlgClose;
+    if (up) $('rpSend').onclick = function () { alphaReportSend(r, up); };
     if (gh) $('rpGh').onclick = function () { log('report_github_link', {}); };   // only a link the user opens: the app sends nothing
     $('rpIssue').onclick = function () { var t = alphaIssueText(r, pe); log('report_issue_text', { chars: t.length }); alphaCopy(t, gh ? 'Issue text copied — paste it into the GitHub issue and attach the .zip' : 'Issue text copied — paste it into your message with the .zip'); };
     $('rpFolder').onclick = function () { alphaPost('/api/hw/alpha/reveal', { name: r.name }).then(function (x) { if (!x.ok) toast(x.error); }, function (e) { toast(e.message); }); };
@@ -401,6 +408,26 @@ function alphaReportGo() {
       document.body.appendChild(a); a.click(); a.remove();
     };
   }, function (e) { alpha.busy = false; $('alGo').disabled = false; $('rpMsg').textContent = 'The report failed: ' + e.message + ' (is Open Nova’s helper running?)'; });
+}
+
+// Send report: the helper uploads the .zip (tools/alpha.py upload_report) in the background; the progress polled here.
+function alphaReportSend(r, up) {
+  var b = $('rpSend'), m = $('rpSendMsg');
+  if (!b || b.disabled) return;
+  b.disabled = true; log('report_send', { file: r.name, bytes: r.bytes, to: up });
+  var show = function (s) {
+    if (!$('rpSendMsg')) return;   // the dialog was closed: the upload goes on in the helper
+    if (s.state === 'sending') m.textContent = 'Sending… ' + alphaKb(s.sent || 0) + ' of ' + alphaKb(s.total || r.bytes);
+    else if (s.state === 'done') { m.innerHTML = '<b>Sent</b> to ' + esc(up) + ' — thank you.'; b.textContent = 'Sent'; log('report_sent', { file: r.name }); }
+    else { m.innerHTML = '<span class="rcv-bad">Not sent: ' + esc(s.error || 'no answer') + '.</span> Please send the file yourself (Show in folder).'; b.disabled = false; b.textContent = 'Try again'; log('report_send_failed', { error: s.error }); }
+  };
+  var poll = function () {
+    alphaPost('/api/hw/report/upload-status', {}).then(function (s) { show(s); if (s.state === 'sending') setTimeout(poll, 500); }, function (e) { show({ state: 'failed', error: e.message }); });
+  };
+  alphaPost('/api/hw/report/upload', { name: r.name }).then(function (s) {
+    if (!s || !s.ok) { show({ state: 'failed', error: (s && s.error) || 'no answer' }); return; }
+    show(s); setTimeout(poll, 500);
+  }, function (e) { show({ state: 'failed', error: e.message }); });
 }
 
 // ------------------------------------------------------------------ an unexpected error caught → make a report?

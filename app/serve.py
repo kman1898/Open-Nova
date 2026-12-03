@@ -497,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
         collect, the helper's part said to be missing), with the alpha's state, Show in folder and the download. None =
         nothing to do here (the caller answers 502)."""
         m = self.command
-        if rel not in ('api/hw/report', 'api/hw/alpha/state', 'api/hw/alpha/set', 'api/hw/alpha/reveal') and not rel.startswith('api/hw/report/download'): return None
+        if rel not in ('api/hw/report', 'api/hw/report/upload', 'api/hw/report/upload-status', 'api/hw/alpha/state', 'api/hw/alpha/set', 'api/hw/alpha/reveal') and not rel.startswith('api/hw/report/download'): return None
         if not os.path.isdir(TOOLS): return None
         if TOOLS not in sys.path: sys.path.insert(0, TOOLS)
         import alpha
@@ -507,6 +507,10 @@ class Handler(BaseHTTPRequestHandler):
         if rel == 'api/hw/report' and m == 'POST':
             self.S.log('report_without_helper', {'why': why})
             return self.json_reply(200, alpha.build_report(dict(body, helperDown=why)))
+        if rel == 'api/hw/report/upload' and m == 'POST':   # Send report while the helper is down: the app server uploads it
+            try: return self.json_reply(200, alpha.upload_report(str(body.get('name') or '')))
+            except KeyError as e: return self.json_reply(404, {'ok': False, 'error': str(e)})
+        if rel == 'api/hw/report/upload-status' and m == 'POST': return self.json_reply(200, alpha.upload_status())
         if rel == 'api/hw/alpha/reveal' and m == 'POST':
             if not self.is_local(): return self.json_reply(403, {'ok': False, 'error': 'only on the computer running Open Nova'})
             try: path = alpha.report_path(body['name']) if body.get('name') else alpha.report_dir()

@@ -173,7 +173,9 @@ their own password).
 **Add capture…** sends the file to the helper (`/api/hw/vendor/import`, up to 300 MB): the original is kept unchanged in
 `vendor/captures/` and decoded by `wirelog.from_capture` (NovaLCT frames on any TCP port with round-trip times, echoes,
 discovery on 3800 / 5600 / 54622, HTTP whole with each request paired with its answer, WebSocket frames; until 2026-12
-only the HTTP request / status lines were decoded). The original goes into the report **as it is, not scrubbed**: a vendor app's login (Unico's
+only the HTTP request / status lines were decoded). A body or header set the same as the last one of the same call is
+written once; the repeats hold `{n, same: <seq>}` (VMP polls the same answers every few seconds), and Export to
+Wireshark writes each one out whole again. The original goes into the report **as it is, not scrubbed**: a vendor app's login (Unico's
 default `MTIzNDU2`) can be in it.
 
 **Start here** (only when dumpcap is installed): `dumpcap -i <adapter> -f <filter> -w vendor/captures/<time>_live.pcapng -q

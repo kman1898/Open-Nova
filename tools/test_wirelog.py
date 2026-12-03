@@ -175,6 +175,21 @@ ok([(r['dir'], r.get('text')) for r in ws] == [('tx', txt.decode()), ('rx', txt.
 rt = wirelog.from_capture(wirelog.to_pcap([dict(r, seq=i + 1) for i, r in enumerate(hh[:2])]))
 ok([(r['method'], r['url'], r['status'], (r.get('resp') or {}).get('text')) for r in rt if r['kind'] == 'http'] ==
    [(r['method'], r['url'], r['status'], (r.get('resp') or {}).get('text')) for r in hh[:2]], 'http records -> .pcap -> back: the same calls and bodies')
+# polling (VMP asks the same every few seconds): a repeated answer is written once, later ones point at it; nothing lost
+poll = b'GET /api/v1/screen/processing HTTP/1.1\r\nHost: 10.11.12.13:8001\r\nUser-Agent: VMP\r\n\r\n'
+pa = b'{"code":0,"data":[{"brightness":80}]}'; pb = b'{"code":0,"data":[{"brightness":60}]}'
+cap = struct.pack('<IHHiIII', 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1); sq, sa = 1, 1
+for i, body in enumerate((pa, pa, pa, pb)):
+    ans = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n' % len(body) + body
+    cap += tcp4(20.0 + i, PC, MXIP, 52000, 8001, sq, poll) + tcp4(20.1 + i, MXIP, PC, 8001, 52000, sa, ans); sq += len(poll); sa += len(ans)
+pr = [r for r in wirelog.from_capture(cap) if r['kind'] == 'http']
+ok([(r['resp'].get('text'), r['resp'].get('same')) for r in pr] == [(pa.decode(), None), (None, pr[0]['seq']), (None, pr[0]['seq']), (pb.decode(), None)]
+   and pr[1]['resp']['n'] == len(pa) and pr[1]['reqh'].get('same') == pr[0]['seq'],
+   'a repeated answer is written once; the repeats say which record has it (and its size); a changed one in full: %s' % [r['resp'] for r in pr])
+bk = [r for r in wirelog.from_capture(wirelog.to_pcap(pr)) if r['kind'] == 'http']
+ok(len(bk) == 4 and [r['resp'].get('text') or (pr[0]['resp']['text'] if r['resp'].get('same') else None) for r in bk] == [pa.decode()] * 3 + [pb.decode()]
+   and all(r['reqh'].get('User-Agent') == 'VMP' or r['reqh'].get('same') for r in bk),
+   'to .pcap: each repeat goes out with its whole body and headers again (Wireshark sees every answer)')
 
 # ---- H series echoes (live, 2026-10-11: a broadcast write comes back as sent; a request for a sending card that isn't
 # there comes back with the sending-card byte changed, 01 -> FA, checksum redone) - recorded as 'echo', not 'junk'

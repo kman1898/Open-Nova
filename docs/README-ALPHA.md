@@ -102,8 +102,12 @@ When Open Nova meets a processor it doesn't know yet, it keeps a small snapshot 
 2. Leave the boxes ticked (project, recordings, logs, processor info, system), or untick what you don't want to share.
    *Anonymise IP addresses* replaces your network addresses with device-A, device-B …
 3. **Make report** saves one file, `OpenNova-report-<version>-<date>-<model>.zip`, in your Downloads folder
-   (**Show in folder** opens it). It reads the processors (read-only) for their models and firmware first.
-4. Send that file to the address shown in the dialog. Nothing is uploaded automatically.
+   (**Show in folder** opens it). It reads the processors (read-only) for their models and firmware first. Everything
+   goes in whole (every recording, log and capture of the last 3 days), so a long session makes a big file and can take a
+   minute.
+4. Press **Send report**: it uploads the file to our upload-only folder (nobody else there can see it), with progress.
+   Nothing is uploaded until you press it. No internet? Send the file later yourself, to the address shown in the dialog.
+   Need to e-mail it? Tick **Small enough to e-mail** before Make report: it stays under 15 MB (older files left out).
 
 The report starts with `REPORT.md`, a readable summary: you can open the zip and check what is in it before you send it.
 If the black window says the hardware helper didn't start or stopped, the app stays open: Report a problem still works
@@ -116,13 +120,13 @@ recorder). From then on, until you close Open Nova, everything those apps say to
 whole show in NovaLCT as usual. Open Nova only listens (Windows' own packet recorder, the way Wireshark does): there is no
 second processor in NovaLCT's list and nothing in the way, and if recording fails NovaLCT doesn't notice. What is recorded
 is saved every 2 minutes as it goes (the line says *· saved 14:05*), so nothing needs closing: it is in
-`diagnostics/<day>/vendor/captures` and goes into the next problem report (a long session is bigger than the report's e-mail limit: then send the `diagnostics` folder, zipped). On a Mac
+`diagnostics/<day>/vendor/captures` and goes into the next problem report, whole. On a Mac
 macOS asks for your password once instead (untested yet).
 
 **Tools ▸ Vendor Apps…** has more (details: `VENDOR_CAPTURE.md`):
 - **On this computer** lists which of NovaLCT, VMP and Unico are installed and running, with versions (read-only). It goes
   into every report.
-- **Their logs:** tick **NovaStar apps' logs** in Report a problem (off unless you tick it): the last 3 days, at most 40 MB,
+- **Their logs:** tick **NovaStar apps' logs** in Report a problem (off unless you tick it): the last 3 days, whole,
   passwords and keys hidden.
 - **Wireshark capture:** pick the app (or *One processor* and its IP), copy the filter, follow the steps, then
   **Add capture…** with the saved file. The next report carries it. The capture file itself goes in unchanged, so it may hold

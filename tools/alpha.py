@@ -24,13 +24,21 @@ everything needed to fix it or to add a model Open Nova doesn't know yet (docs/D
   build_report(payload)  Help ▸ Report a problem: one .zip with REPORT.md on top, passwords / tokens / logins scrubbed,
                        private IP addresses optionally anonymised (192.168.0.11 -> device-A, the same in every file), saved
                        to Downloads (or Nova/reports). Session subfolders (first-contact/, vendor/, …) go in as they are.
-                       At most REPORT_MAX_MB (e-mail): the essentials always, then processor snapshots, the newest
-                       recordings, logs, session files, NovaStar apps' logs while they fit; REPORT.md names what was left out.
+                       Whole by default (user, 2026-12-03: "really could be any size"): every recording, log, capture and
+                       NovaStar log of the last LOG_DAYS days, streamed from disk into the zip a block of lines at a time
+                       (FileItem), so a 1 GB log never sits in memory. "Small enough to e-mail" (payload email: true) keeps
+                       it under REPORT_MAX_MB: the essentials always, then processor snapshots, the newest recordings, logs,
+                       session files, NovaStar apps' logs while they fit; REPORT.md names what was left out.
+  upload_report(name) / upload_status()   Send report: the .zip to the Nextcloud upload-only link the build carries
+                       (version.json reportUpload, make_package --upload), as WebDAV PUT, in the background with progress.
                        With "System": this computer (tools/sysdiag.py: OS, CPU, the Python, USB libraries tried, USB / COM
                        drivers, who holds the search ports, the firewall) and the start window's text (console.txt).
 """
+import base64
+import codecs
 import collections
 import datetime
+import gzip
 import hashlib
 import json
 import os
@@ -51,8 +59,9 @@ VERSION_FILE = os.environ.get('OPENNOVA_VERSION_FILE') or os.path.join(NOVA, 'ap
 SETTINGS_FILE = os.environ.get('OPENNOVA_ALPHA_SETTINGS') or os.path.join(NOVA, 'alpha-settings.json')
 LOG_DIR = os.environ.get('OPENNOVA_HELPER_LOGS') or os.path.join(HERE, 'novalink_logs')
 DEFAULTS = {'name': 'Open Nova', 'version': '0.0.0', 'build': 'dev', 'channel': 'dev', 'readOnly': True, 'unlock': None,
-            'reportContact': '', 'repoPublic': False, 'keepDays': 14, 'keepMB': 2048}
-REPORT_MAX_MB = 15        # a report's .zip at most: e-mail limits are 20-25 MB, and the attachment grows by a third on the way
+            'reportContact': '', 'reportUpload': '', 'repoPublic': False, 'keepDays': 14, 'keepMB': 2048}
+REPORT_MAX_MB = 15        # "small enough to e-mail": limits are 20-25 MB and the attachment grows by a third on the way (15 -> ~20)
+REPORT_DAYS = 3           # a whole report: the recordings / session files / logs of these last days
 CONSOLE_LOG = os.environ.get('OPENNOVA_CONSOLE_LOG') or os.path.join(NOVA, 'app', 'data', 'logs', 'console.txt')   # opennova.py's copy of its window
 READ_ONLY_TEXT = 'Writing to processors is off in this alpha — Settings ▸ Alpha ▸ Allow sending'
 SESSION_DIRS = ('first-contact', 'vendor', 'bodies')   # subfolders of a day's recording folder that a report carries whole (bodies/: big http bodies, wirelog)
@@ -116,6 +125,7 @@ def state():
     c = s.get('consent') or None
     return {'ok': True, 'version': v['version'], 'build': v['build'], 'channel': v['channel'], 'alpha': v['alpha'],
             'line': version_line(), 'readOnly': read_only(), 'unlock': v.get('unlock') or None, 'reportContact': v.get('reportContact') or '',
+            'uploadTo': (_upload_target() or {}).get('host', ''),   # Send report: the server's name only (the link stays in the helper)
             'repoPublic': bool(v.get('repoPublic')),   # the GitHub issue link only once the repository is public (a 404 before)
             'keepDays': v['keepDays'], 'keepMB': v['keepMB'], 'consented': bool(c), 'tester': c,
             'policy': {'read': sorted(READ), 'readPrefix': list(READ_PREFIX), 'readWhen': {p: [k, list(ok)] for p, (k, ok) in READ_WHEN.items()},
@@ -153,7 +163,7 @@ def send_token(code, unlock=None):
 READ = {'/api/hw/ping', '/api/hw/discover', '/api/hw/links', '/api/hw/serial-ports', '/api/hw/info', '/api/hw/detect',
         '/api/hw/health', '/api/hw/color-read', '/api/hw/read-layout', '/api/hw/read-backup', '/api/hw/identify',
         '/api/hw/hweb/login', '/api/hw/hweb/info', '/api/hw/hweb/forget',
-        '/api/hw/simulate', '/api/hw/nprj', '/api/hw/support', '/api/hw/report',          # local: no processor involved
+        '/api/hw/simulate', '/api/hw/nprj', '/api/hw/support', '/api/hw/report', '/api/hw/report/upload', '/api/hw/report/upload-status',   # local / the tester's own report: no processor involved
         '/api/unico/discover', '/api/unico/info', '/api/unico/detect', '/api/unico/inputs', '/api/unico/identify', '/api/unico/health',
         '/api/unico/screen-read', '/api/unico/read-layout', '/api/unico/read-backup', '/api/unico/presets', '/api/unico/schedules',
         '/api/coex/discover', '/api/coex/info', '/api/coex/inputs', '/api/coex/identify', '/api/coex/detect', '/api/coex/read-layout',
@@ -386,9 +396,13 @@ class Anon:
             except (OSError, AttributeError, ValueError): pass
         self.homes = sorted({x for h in homes for x in (h, h.replace('\\', '/'), h.replace('\\', '\\\\'), h.replace('\\', '\\\\\\\\')) if len(x) > 3}, key=len, reverse=True)
 
+    def name(self, ip):   # an address first seen in a file streamed later (FileItem) gets the next name
+        if ip not in self.map: self.map[ip] = 'device-' + _letters(len(self.map))
+        return self.map[ip]
+
     def text(self, t):
         for h in self.homes: t = t.replace(h, '~')
-        t = PRIVATE_IP.sub(lambda m: self.map.get(m.group(0), 'device-?'), t)
+        t = PRIVATE_IP.sub(lambda m: self.name(m.group(0)), t)
         for ip in self.map:
             hx = ip.encode('ascii').hex()
             if hx in t: t = t.replace(hx, '2a' * len(ip))
@@ -414,6 +428,12 @@ def _cell(v):
 
 def _hm(t):
     return datetime.datetime.fromtimestamp(t).strftime('%H:%M:%S.%f')[:12] if isinstance(t, (int, float)) else str(t or '')
+
+
+def _iso_hm(s):
+    """The browser's toISOString() (UTC, ends in Z) as this computer's local clock, like every other time in the report."""
+    try: return datetime.datetime.fromisoformat(str(s).replace('Z', '+00:00')).astimezone().strftime('%H:%M:%S')
+    except ValueError: return str(s or '')[11:19]
 
 
 def timeline(records, limit=200):
@@ -581,7 +601,7 @@ def report_md(p, h):
     if mon:   # Monitor's errors kept until Clear, as the tester saw them (still going first)
         L += ['', '## Monitor (errors kept until Clear)', '', '| Since | Ended | Level | Processor | Where | Event | Times |', '|---|---|---|---|---|---|---|']
         for e in mon[:60]:
-            L.append('| %s | %s | %s | %s | %s | %s | %s |' % (_cell(str(e.get('t') or '')[11:19]), _cell(str(e.get('ended'))[11:19]) if e.get('ended') else 'going on',
+            L.append('| %s | %s | %s | %s | %s | %s | %s |' % (_cell(_iso_hm(e.get('t'))), _cell(_iso_hm(e.get('ended'))) if e.get('ended') else 'going on',
                      _cell(e.get('level')), _cell(e.get('dev')), _cell(e.get('where')), _cell(e.get('text')), _cell(e.get('n') or 1)))
     W = h['writes']
     L += ['', '## Writes to processors this session', '']
@@ -675,6 +695,118 @@ def _fit(files, extra, cap):
     return left
 
 
+TEXT_EXT = ('.nwl', '.json', '.txt', '.md', '.log', '.csv', '.xml', '.ini', '.cfg')
+
+
+class FileItem:
+    """A file that goes into the report whole, streamed from disk when the zip is written (no size limit, never all in
+    memory). Text (by default; a name ending in TEXT_EXT, a .gz unpacked) is scrubbed and anonymised a block of whole lines
+    at a time, after `pre` (vendortap.scrub for the NovaStar apps' logs); anything else goes in byte for byte (a capture)."""
+    def __init__(self, path, text=None, pre=None):
+        self.path, self.pre = path, pre
+        self.gz = path.lower().endswith('.gz')
+        base = path[:-3] if self.gz else path
+        self.text = text if text is not None else base.lower().endswith(TEXT_EXT) or re.search(r'\.log\.\d+$', base.lower()) is not None
+
+    def size(self):
+        try: return os.path.getsize(self.path)
+        except OSError: return 0
+
+
+def _encoding(head):
+    if head[:2] in (b'\xff\xfe', b'\xfe\xff'): return 'utf-16'
+    if len(head) > 64 and head[1:64:2].count(0) > 24: return 'utf-16-le'
+    return 'utf-8'
+
+
+def _stream(z, arc, item, fix, block=1 << 20):
+    """item -> the zip entry `arc`, a block at a time; text in whole lines through fix() (scrub / anonymise)."""
+    with (gzip.open(item.path, 'rb') if item.gz else open(item.path, 'rb')) as src, z.open(arc, 'w', force_zip64=True) as dst:
+        if not item.text:
+            shutil.copyfileobj(src, dst, block); return
+        buf = src.read(4096); dec = codecs.getincrementaldecoder(_encoding(buf))('replace'); rest = ''
+        while True:
+            t = rest + dec.decode(buf, final=not buf)
+            i = len(t) if not buf or len(t) > 8 * block else t.rfind('\n') + 1   # the end, or a giant line with no end
+            chunk, rest = t[:i], t[i:]
+            if chunk: dst.write(fix(item.pre(chunk) if item.pre else chunk).encode('utf-8'))
+            if not buf: break
+            buf = src.read(block)
+
+
+# ------------------------------------------------------------------ Send report: upload to the build's Nextcloud upload-only link
+_up = {'state': 'idle', 'name': '', 'sent': 0, 'total': 0, 'error': '', 't': 0}
+_up_lock = threading.Lock()
+
+
+def _upload_target(link=None):
+    """A Nextcloud public share link (https://host/s/TOKEN or …/index.php/s/TOKEN, "File drop (upload only)") ->
+    {scheme, host, port, base, token}; None when the build has none."""
+    from urllib.parse import urlsplit
+    link = str(link if link is not None else info().get('reportUpload') or '').strip()
+    u = urlsplit(link)
+    m = re.match(r'^(.*?)/(?:index\.php/)?s/([A-Za-z0-9]+)/?$', u.path or '')
+    if u.scheme not in ('https', 'http') or not u.hostname or not m: return None
+    return {'scheme': u.scheme, 'host': u.hostname, 'port': u.port, 'base': m.group(1), 'token': m.group(2)}
+
+
+def _put(tg, path, name, total, auth=None, chunk=1 << 20, timeout=60):
+    import http.client
+    from urllib.parse import quote
+    C = http.client.HTTPSConnection if tg['scheme'] == 'https' else http.client.HTTPConnection
+    c = C(tg['host'], tg['port'], timeout=timeout)
+    url = '%s%s' % (tg['base'], path) + quote(name)
+    try:
+        c.putrequest('PUT', url)
+        c.putheader('Content-Length', str(total)); c.putheader('Content-Type', 'application/zip')
+        c.putheader('X-Requested-With', 'XMLHttpRequest')   # Nextcloud wants it on public WebDAV
+        if auth: c.putheader('Authorization', 'Basic ' + base64.b64encode(auth.encode()).decode())
+        c.endheaders()
+        with open(report_path(name), 'rb') as f:
+            while True:
+                b = f.read(chunk)
+                if not b: break
+                c.send(b)
+                with _up_lock: _up['sent'] += len(b)
+        r = c.getresponse(); r.read()
+        return r.status
+    finally: c.close()
+
+
+def _upload(name):
+    tg = _upload_target()
+    total = os.path.getsize(report_path(name))
+    try:
+        # Nextcloud 29+: /public.php/dav/files/<token>/<name>; older ones: /public.php/webdav/<name> with the token as user
+        st = _put(tg, '/public.php/dav/files/%s/' % tg['token'], name, total)
+        if st in (401, 404, 405):
+            with _up_lock: _up['sent'] = 0
+            st = _put(tg, '/public.php/webdav/', name, total, auth=tg['token'] + ':')
+        ok = 200 <= st < 300
+        err = '' if ok else {401: 'the link refused it (is it still shared, upload allowed?)', 403: 'the link doesn’t allow uploads',
+                              404: 'the link is gone', 413: 'too big for the server', 507: 'the server is full'}.get(st, 'the server answered %d' % st)
+    except (OSError, KeyError) as e:
+        ok, err = False, '%s: %s' % (type(e).__name__, e)
+    with _up_lock: _up.update(state='done' if ok else 'failed', error=err, t=time.time())
+    wirelog.mark('Problem report %s: %s%s' % ('uploaded' if ok else 'upload FAILED', name, '' if ok else ' — ' + err), source='alpha')
+
+
+def upload_report(name):
+    """Send report: the report `name` (made by this helper) to the build's upload link, in the background. -> upload_status()"""
+    if not _upload_target(): return {'ok': False, 'error': 'this build has no upload link: send the .zip yourself'}
+    p = report_path(name)   # KeyError: not a report of ours
+    with _up_lock:
+        if _up['state'] == 'sending': return {'ok': False, 'error': 'already sending %s' % _up['name']}
+        _up.update(state='sending', name=os.path.basename(p), sent=0, total=os.path.getsize(p), error='', t=time.time())
+    wirelog.mark('Problem report upload started: %s (%d bytes) to %s' % (_up['name'], _up['total'], _upload_target()['host']), source='alpha')
+    threading.Thread(target=_upload, args=(_up['name'],), daemon=True).start()
+    return upload_status()
+
+
+def upload_status():
+    with _up_lock: return dict(_up, ok=True)
+
+
 def contact_ok(c):
     """A real report address (not empty, not the "(contact address to be filled in)" placeholder of a build without --contact)."""
     c = str(c or '').strip()
@@ -707,6 +839,8 @@ def build_report(p, out_dir=None, helper_logs=8):
     -> {ok, name, path, dir, bytes, files, unknown, os, version, build}"""
     inc = dict({'project': True, 'recordings': True, 'logs': True, 'processors': True, 'system': True}, **(p.get('include') or {}))
     v, now = info(), datetime.datetime.now()
+    cap = REPORT_MAX_MB if p.get('email') else int(p.get('maxMB') or 0)   # 0: whole (no limit); else the e-mail size in MB
+    full = not cap
     if inc['recordings'] and 'netcap' in sys.modules:   # a vendor app being recorded now: what is recorded so far goes in too
         try: sys.modules['netcap'].flush()
         except Exception as e:  # noqa: BLE001 - the report is made anyway
@@ -717,9 +851,16 @@ def build_report(p, out_dir=None, helper_logs=8):
     down = str(p.get('helperDown') or '')   # made by the app server (app/serve.py helper_down): the helper isn't running
     sess = (_recent_recordings() if down else wirelog.session()) if inc['recordings'] else []
     if inc['recordings']:
-        for r in sess:            # newest first
-            extra['rec'].append(('recordings/' + r['name'].replace('.gz', ''), r['text']))
-            if r['cut']: extra['rec'].append(('recordings/' + r['name'].replace('.gz', '') + '.CUT.txt', 'Only the end of this recording is here (the whole file is %d bytes).' % r['n']))
+        if full:                  # every recording of the last days, whole (this run's and earlier ones)
+            cut = time.time() - REPORT_DAYS * 86400
+            for f in wirelog.files():
+                if f['mtime'] < cut: continue
+                try: extra['rec'].append(('recordings/' + f['name'].replace('.gz', ''), FileItem(wirelog.path_of(f['name']), text=True)))
+                except KeyError: pass
+        else:
+            for r in sess:            # newest first
+                extra['rec'].append(('recordings/' + r['name'].replace('.gz', ''), r['text']))
+                if r['cut']: extra['rec'].append(('recordings/' + r['name'].replace('.gz', '') + '.CUT.txt', 'Only the end of this recording is here (the whole file is %d bytes).' % r['n']))
         files.append(('recordings/recorder-status.json', json.dumps(st, indent=1, default=str)))
     if inc['logs'] or inc['system']:   # the start window's text (opennova.py): start-up errors are printed there only
         cd = os.path.dirname(CONSOLE_LOG)   # this run's file and the newest archive before it (console_<stamp>.txt; console-previous.txt before 2026-12)
@@ -728,12 +869,16 @@ def build_report(p, out_dir=None, helper_logs=8):
             before = [max(ms, key=lambda m: (m.group(1), int(m.group(2) or 0))).group(0)] if ms else ['console-previous.txt']
         except OSError: before = []
         for n in [CONSOLE_LOG] + [os.path.join(cd, b) for b in before]:
+            if full:
+                if os.path.isfile(n): files.append(('logs/' + os.path.basename(n), FileItem(n, text=True)))
+                continue
             try:
                 with open(n, 'rb') as f: b = f.read()
                 files.append(('logs/' + os.path.basename(n), b[-200000:].decode('utf-8', 'replace')))
             except OSError: pass
     if inc['logs'] and os.path.isdir(LOG_DIR):
         for n in sorted((n for n in os.listdir(LOG_DIR) if n.endswith('.txt')), reverse=True)[:helper_logs]:
+            if full: extra['logs'].append(('logs/helper/' + n, FileItem(os.path.join(LOG_DIR, n), text=True))); continue
             try:
                 with open(os.path.join(LOG_DIR, n), 'rb') as f: b = f.read()
                 extra['logs'].append(('logs/helper/' + n, b[-400000:].decode('utf-8', 'replace')))
@@ -743,7 +888,8 @@ def build_report(p, out_dir=None, helper_logs=8):
         try:
             import vendortap
             if inc['system']: vend = vendortap.report_md()
-            extra['vendor'] += vendortap.report_files(bool(inc.get('vendorLogs')))
+            for n, b in vendortap.report_files(bool(inc.get('vendorLogs')), whole=full):
+                extra['vendor'].append((n, FileItem(b['file'], text=True, pre=vendortap.scrub) if isinstance(b, dict) else b))
         except Exception as e:  # noqa: BLE001 - the report is made anyway
             files.append(('vendor/ERROR.txt', 'NovaStar apps / logs not collected: %s: %s' % (type(e).__name__, e)))
     net = []                      # Settings > Network: this computer's interfaces, what is searched, the app's bind, changes
@@ -762,9 +908,13 @@ def build_report(p, out_dir=None, helper_logs=8):
         except Exception as e:  # noqa: BLE001 - the report is made anyway
             files.append(('helper/system-ERROR.txt', 'This computer not described: %s: %s' % (type(e).__name__, e)))
     fcs = []
-    for name, path in sorted(session_files(), key=lambda x: -_mtime(x[1])):   # newest first
+    for name, path in sorted(session_files(REPORT_DAYS if full else None), key=lambda x: -_mtime(x[1])):   # newest first
         sub = name.split('/')[2]
         if (sub == 'first-contact' and not inc['processors']) or (sub != 'first-contact' and not inc['recordings']): continue
+        if full:
+            extra['snap' if sub == 'first-contact' else 'session'].append((name, FileItem(path)))
+            if sub == 'first-contact': fcs.append(name)
+            continue
         try:
             if os.path.getsize(path) > 16 * 1024 * 1024: files.append((name + '.TOO-BIG.txt', 'Left out: %d bytes. It is in %s' % (os.path.getsize(path), path))); continue
             with open(path, 'rb') as f: b = f.read()
@@ -773,7 +923,9 @@ def build_report(p, out_dir=None, helper_logs=8):
         except UnicodeDecodeError: pass                                 # binary (a capture): as it is
         extra['snap' if sub == 'first-contact' else 'session'].append((name, b))
         if sub == 'first-contact': fcs.append(name)
-    left = _fit(files, [x for k in ('snap', 'rec', 'logs', 'session', 'vendor') for x in extra[k]], int(p.get('maxMB') or REPORT_MAX_MB) * 1024 * 1024)
+    every = [x for k in ('snap', 'rec', 'logs', 'session', 'vendor') for x in extra[k]]
+    if full: files += every; left = []
+    else: left = _fit(files, every, cap * 1024 * 1024)
     fcs = [n for n in fcs if n not in {x[0] for x in left}]
     he = [dict(e) for e in wirelog.helper_errors()][-50:]
     recs = _session_records(sess) or wirelog.frames(0, wirelog.RING)
@@ -784,16 +936,18 @@ def build_report(p, out_dir=None, helper_logs=8):
          'helperDown': down,
          'status': st, 'helperErrors': he, 'writes': writes(), 'timeline': timeline(wirelog.frames(0, wirelog.RING)), 'firstContacts': fcs,
          'actions': actions(recs), 'prompt': prompt_frames(p['prompt'], recs) if isinstance(p.get('prompt'), dict) else [],
-         'files': [(n, isinstance(b, bytes)) for n, b in files], 'vendor': vend, 'network': net, 'machine': machine, 'left': left,
-         'maxMB': int(p.get('maxMB') or REPORT_MAX_MB)}
+         'files': [(n, isinstance(b, bytes) or isinstance(b, FileItem) and not b.text) for n, b in files], 'vendor': vend, 'network': net,
+         'machine': machine, 'left': left, 'maxMB': cap}
     if not inc['system']: (p.get('summary') or {}).get('app', {}).update(browser='(left out)', screen='(left out)')
     files.insert(0, ('REPORT.md', report_md(p, h)))
     files.append(('helper/version.json', json.dumps(dict(v, line=version_line(), python=h['python'], platform=h['platform']), indent=1)))
     files.append(('helper/helper-errors.json', json.dumps(he, indent=1, default=str)))
     texts = [(n, scrub(b)) if isinstance(b, str) else (n, b) for n, b in files]
+    fix = scrub
     if p.get('anonymise'):
         an = Anon([b for _, b in texts if isinstance(b, str)])
         texts = [(n, an.text(b)) if isinstance(b, str) else (n, b) for n, b in texts]
+        fix = lambda t: an.text(scrub(t))   # noqa: E731 - the streamed files: the same names as the rest
     S = p.get('summary') or {}
     model = next((d.get('modelName') for d in S.get('devices') or [] if d.get('link') and d.get('modelName')), None) or \
         next((x.get('model') or x.get('name') for x in S.get('found') or []), None) or 'no-processor'
@@ -802,13 +956,18 @@ def build_report(p, out_dir=None, helper_logs=8):
     path = os.path.join(d, name); k = 2
     while os.path.exists(path): path = os.path.join(d, name[:-4] + '-%d.zip' % k); k += 1
     top = name[:-4] + '/'
-    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
-        for n, b in texts: z.writestr(top + n, b if isinstance(b, bytes) else b.encode('utf-8'))
+    gone = []
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED, allowZip64=True) as z:
+        for n, b in texts:
+            if not isinstance(b, FileItem): z.writestr(top + n, b if isinstance(b, bytes) else b.encode('utf-8')); continue
+            try: _stream(z, top + n, b, fix)
+            except (OSError, EOFError, zlib.error) as e: gone.append('%s: %s' % (n, e))   # removed / locked since it was listed
+        if gone: z.writestr(top + 'NOT-READ.txt', 'Listed but not readable when the report was written:\n' + '\n'.join(gone) + '\n')
     wirelog.mark('Problem report saved: %s (%d files)' % (os.path.basename(path), len(texts)), source='alpha')
     return {'ok': True, 'name': os.path.basename(path), 'path': path, 'dir': d, 'bytes': os.path.getsize(path), 'files': len(texts),
             'os': '%s %s' % (platform.system(), platform.release()), 'version': v['version'], 'build': v['build'],   # for the app's issue text
             'unknown': len([x for x in S.get('found') or [] if x.get('known') is False]) + len([f for f in fcs if '_error-' not in f]),
-            'leftOut': len(left), 'helperDown': down or None}
+            'leftOut': len(left), 'whole': full, 'helperDown': down or None, 'uploadTo': (_upload_target() or {}).get('host', '')}
 
 
 def report_path(name):

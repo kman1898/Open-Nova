@@ -85,7 +85,11 @@ LOG_PLACES = [
     ('VMP', '~/Library/Logs/VMP'), ('VMP', '~/Library/Application Support/NovaStar/VMP/log'), ('VMP', '~/Library/Application Support/VMP_XCenter/log'),
 ]
 LOG_EXT = ('.log', '.txt', '.json', '.gz')
-LOG_DAYS, LOG_EACH, LOG_TOTAL = 3, 4 * 1024 * 1024, 40 * 1024 * 1024
+LOG_DAYS, LOG_EACH, LOG_TOTAL = 3, 16 * 1024 * 1024, 64 * 1024 * 1024   # text: ~10:1 in the zip; alpha._fit keeps the report's cap
+# A big log's end is read this far back, then lines that keep repeating are squeezed before the LOG_EACH cut: VMP writes a
+# preview-picture error 8 times a second (each with a source-file line), so its last 4 MB held only 10 minutes and a
+# tester's calibration half an hour earlier was gone (2026-12-03). Each distinct line is kept LOG_REPEATS times a minute.
+LOG_READ, LOG_REPEATS = 96 * 1024 * 1024, 2
 
 # Wireshark capture filters per family (ports: docs/HW_PROTOCOL.md §4.1, UNICO_PROTOCOL.md §1, VMP_PROTOCOL.md §1-2)
 FILTERS = {
@@ -397,6 +401,37 @@ def _text(b):
     return b.decode('utf-8', 'replace')
 
 
+_LOG_TS = re.compile(r'^\[?(\d{4}[-/.]\d\d[-/.]\d\d[ T]\d\d:\d\d)(?::\d\d(?:[.,]\d+)?)?\]?')   # a line's time, to the minute
+_LOG_VARY = re.compile(r'\[\d+\]')   # thread ids ([13472] / [9132]): the same message from another thread is the same line
+# a line that is only a build machine's source path (VMP writes one after every line:
+# //\home\jenkins\agent\workspace\VMP\…\src\libs\…\jpegreceiver.cpp:290 JpegReceiver::getOneFrame) -> "  @ jpegreceiver.cpp:290 …"
+_LOG_SRC = re.compile(r'^\s*/*\\?(?:[^\s\\/:]+[\\/]){4,}([^\s\\/]+:\d+(?:\s.*)?)$', re.S)
+
+
+def squeeze(t, keep=LOG_REPEATS):
+    """(text, lines left out): a log with each distinct line kept `keep` times a minute; the rest counted in one note per
+    line at the minute's end. Only the time and thread ids are ignored when comparing, so lines that differ in a number
+    (a cabinet id, a value) are all kept. Lines without a time (a stack / source line) go with the line above them; a
+    build machine's long source path is cut to its file:line."""
+    out, seen, more, minute, keep_it, dropped = [], {}, {}, None, True, 0
+    def note():
+        for k, n in more.items(): out.append('    [Open Nova: the line "%s" %d more times in %s]\n' % (k[:120], n, minute))
+        more.clear(); seen.clear()
+    for line in t.splitlines(True):
+        m = _LOG_TS.match(line)
+        if m:
+            if m.group(1) != minute: note(); minute = m.group(1)
+            k = _LOG_VARY.sub('', line[m.end():]).strip()
+            seen[k] = seen.get(k, 0) + 1; keep_it = seen[k] <= keep
+            if not keep_it: more[k] = more.get(k, 0) + 1
+        if keep_it:
+            s = None if m else _LOG_SRC.match(line)
+            out.append('  @ ' + s.group(1) if s else line)
+        else: dropped += 1
+    note()
+    return ''.join(out), dropped
+
+
 def log_places(days=LOG_DAYS):
     """[{app, path, files, bytes, recent, recentBytes, newest}] of the log folders that exist here (read-only)."""
     out, cut = [], time.time() - days * 86400
@@ -427,10 +462,11 @@ def _log_files(d):
             yield p, st.st_mtime, st.st_size
 
 
-def report_logs(days=LOG_DAYS, max_each=LOG_EACH, max_total=LOG_TOTAL, places=None):
+def report_logs(days=LOG_DAYS, max_each=LOG_EACH, max_total=LOG_TOTAL, places=None, whole=False):
     """The vendor apps' logs of the last `days` days for the problem report, newest first: [(name, text)] with
-    'vendor/logs/<app>/<folder>/<path>' names, each the end of the file when over max_each (whole lines), up to max_total in
-    all, scrubbed; plus vendor/logs/INDEX.md (what is in, what was cut or left out)."""
+    'vendor/logs/<app>/<folder>/<path>' names, each the end of the file when over max_each (whole lines, repeats
+    squeezed), up to max_total in all, scrubbed; plus vendor/logs/INDEX.md (what is in, what was cut or left out).
+    whole=True (the default report, no size limit): every file whole as {'file': path}; alpha.FileItem streams and scrubs it."""
     cut, picked = time.time() - days * 86400, []
     for app, p in (places if places is not None else LOG_PLACES):
         d = _expand(p)
@@ -443,6 +479,9 @@ def report_logs(days=LOG_DAYS, max_each=LOG_EACH, max_total=LOG_TOTAL, places=No
         top = os.path.normpath(d).replace('\\', '/').split('/')[-2:]          # "VMP_XCenter-log", "Unico-log" …: one folder per place
         name = 'vendor/logs/%s/%s/%s' % (_safe(app), _safe('-'.join(top)), os.path.relpath(f, d).replace('\\', '/'))
         when = time.strftime('%Y-%m-%d %H:%M', time.localtime(mt))
+        if whole:
+            out.append((name[:-3] if f.lower().endswith('.gz') else name, {'file': f}))
+            idx.append('| %s | %s | %d | whole%s |' % (name, when, n, ' (unpacked)' if f.lower().endswith('.gz') else '')); continue
         if total >= max_total:
             idx.append('| %s | %s | %d | left out (the report’s share for logs, %d KB, is full) |' % (name, when, n, max_total >> 10)); continue
         try:
@@ -451,20 +490,27 @@ def report_logs(days=LOG_DAYS, max_each=LOG_EACH, max_total=LOG_TOTAL, places=No
                 name = name[:-3]
             else:
                 with open(f, 'rb') as h:
-                    if n > max_each: h.seek(n - max_each)
-                    b = h.read(max_each)
+                    if n > LOG_READ: h.seek(n - LOG_READ)
+                    b = h.read(LOG_READ)
+                if n > LOG_READ: b = b[b.find(b'\n') + 1:]
         except (OSError, EOFError, zlib.error) as e:
             idx.append('| %s | %s | %d | unreadable: %s |' % (name, when, n, e)); continue
-        keep = min(max_each, max_total - total); cut_ = len(b) > keep or n > max_each and not f.lower().endswith('.gz')
+        t, dropped = squeeze(_text(b)) if len(b) > max_each else (_text(b), 0)
+        b = t.encode('utf-8')
+        keep = min(max_each, max_total - total); cut_ = len(b) > keep or n > LOG_READ and not f.lower().endswith('.gz')
         full = len(b) > keep                               # this one fills the report's share: the rest is left out
         if full: b = b[-keep:]
         if cut_: b = b[b.find(b'\n') + 1:]
-        t = scrub(_text(b)); total = max_total if full else total + len(b)
+        t = scrub(b.decode('utf-8', 'replace')); total = max_total if full else total + len(b)
         out.append((name, t))
-        idx.append('| %s | %s | %d | %s |' % (name, when, n, 'the last %d KB' % (len(b) >> 10) if cut_ else 'whole'))
+        m = next((_LOG_TS.match(x) for x in t[:4096].splitlines() if _LOG_TS.match(x)), None)
+        idx.append('| %s | %s | %d | %s%s%s |' % (name, when, n, 'the last %d KB' % (len(b) >> 10) if cut_ else 'whole',
+                   ', from %s' % m.group(1) if cut_ and m else '', ', %d repeated lines squeezed' % dropped if dropped else ''))
     found = sorted(set(_expand(p) for _, p in (places if places is not None else LOG_PLACES) if os.path.isdir(_expand(p))))
-    head = ['# NovaStar apps’ own logs', '', 'The last %d days, newest first, at most %d MB per file and %d MB in all; passwords, tokens and '
-            'licence keys hidden.' % (days, max_each >> 20, max_total >> 20), '', 'Folders searched: ' + (', '.join(found) or 'none found'), '',
+    head = ['# NovaStar apps’ own logs', '', ('The last %d days, newest first, every file whole; passwords, tokens and licence keys hidden.' % days) if whole else
+            'The last %d days, newest first, at most %d MB per file and %d MB in all (the report made small enough to e-mail); passwords, '
+            'tokens and licence keys hidden. In a big log, a line that keeps repeating is kept %d times a minute and the rest counted '
+            '("[Open Nova: the line … N more times in …]"), so the file reaches further back.' % (days, max_each >> 20, max_total >> 20, LOG_REPEATS), '', 'Folders searched: ' + (', '.join(found) or 'none found'), '',
             '| File | Changed | Bytes | In the report |', '|---|---|---|---|']
     return [('vendor/logs/INDEX.md', '\n'.join(head + (idx or ['| (no log changed in that time) | | | |'])) + '\n')] + out
 
@@ -1496,8 +1542,9 @@ def report_md(det=None):
     return L
 
 
-def report_files(include_logs=False, days=LOG_DAYS):
-    """[(name, text)] for the report: vendor/apps.json always, the vendor apps' logs when the tester ticked them."""
+def report_files(include_logs=False, days=LOG_DAYS, whole=False):
+    """[(name, text | {'file': path})] for the report: vendor/apps.json always, the vendor apps' logs when the tester
+    ticked them (whole=True: every file whole, streamed by alpha.FileItem)."""
     out = [('vendor/apps.json', json.dumps(detect(), indent=1, default=str))]
     try:
         import usbcap
@@ -1505,7 +1552,7 @@ def report_files(include_logs=False, days=LOG_DAYS):
     except Exception as e:  # noqa: BLE001
         out.append(('vendor/usbcap.json', json.dumps({'error': str(e)})))
     if include_logs:
-        try: out += report_logs(days)
+        try: out += report_logs(days, whole=whole)
         except Exception as e:  # noqa: BLE001
             out.append(('vendor/logs/ERROR.txt', 'The NovaStar apps’ logs couldn’t be collected: %s' % e))
     return out

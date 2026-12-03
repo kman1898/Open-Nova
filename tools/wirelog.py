@@ -669,6 +669,15 @@ def to_pcap(records):
         # the body goes out as recorded (unpacked, whole) with its own Content-Length: the wire's framing headers don't apply
         return ''.join('%s: %s\r\n' % (k, v) for k, v in h.items() if k.lower() not in ('content-length', 'transfer-encoding', 'content-encoding'))
 
+    records = list(records)
+    byseq = {r.get('seq'): r for r in records if r.get('kind') == 'http'}
+
+    def full(r, f):   # a body / header set written once in an imported capture ({'same': seq}): the record that has it
+        v, n = r.get(f), 0
+        while isinstance(v, dict) and 'same' in v and n < 8:
+            v, n = (byseq.get(v['same']) or {}).get(f), n + 1
+        return None if isinstance(v, dict) and 'same' in v else v
+
     for r in records:
         k, t = r.get('kind'), r.get('t', 0)
         usbst = k == 'usb' or k == 'junk' and str(r.get('note', '')).startswith('USB status')   # the USB wrapper's blocks, not stream bytes
@@ -688,12 +697,12 @@ def to_pcap(records):
             h, _, port = host.rpartition(':') if ':' in host else (host, '', '80')
             ip, port, lp = _ip4(h, hosts), int(port or 80), nextport[0]; nextport[0] += 1
             path = '/' + r['url'].split('/', 3)[3] if r['url'].count('/') >= 3 else r['url']
-            rb = body_bytes(r.get('req'))
-            req = ('%s %s HTTP/1.1\r\n%sContent-Length: %d\r\n\r\n' % (r['method'], path, hdrs(r.get('reqh'), {'Host': host, 'Content-Type': 'application/json'}), len(rb))).encode('utf-8', 'replace') + rb
+            rb = body_bytes(full(r, 'req'))
+            req = ('%s %s HTTP/1.1\r\n%sContent-Length: %d\r\n\r\n' % (r['method'], path, hdrs(full(r, 'reqh'), {'Host': host, 'Content-Type': 'application/json'}), len(rb))).encode('utf-8', 'replace') + rb
             tcp(t, lp, port, me, ip, (lp, port), req)
             if r.get('status') is not None:
-                sb = body_bytes(r.get('resp'))
-                res = ('HTTP/1.1 %d X\r\n%sContent-Length: %d\r\n\r\n' % (r['status'], hdrs(r.get('resph'), {'Content-Type': 'application/json'}), len(sb))).encode('utf-8', 'replace') + sb
+                sb = body_bytes(full(r, 'resp'))
+                res = ('HTTP/1.1 %d X\r\n%sContent-Length: %d\r\n\r\n' % (r['status'], hdrs(full(r, 'resph'), {'Content-Type': 'application/json'}), len(sb))).encode('utf-8', 'replace') + sb
                 tcp(t + r.get('ms', 0) / 1000.0, port, lp, ip, me, (port, lp), res)
             elif r.get('error'): note(t + r.get('ms', 0) / 1000.0, 'http error', {'url': r['url'], 'error': r['error'], 'act': r.get('act')})
         elif k == 'udp':
@@ -785,9 +794,12 @@ class _CapHttp:
     headers (secrets masked) and ms; after a 101 the connection's WebSocket frames as 'ws'. A stream counts as HTTP once a
     segment starts with a method or 'HTTP/1.'; a capture gap drops the half-read message; at the end an answer that runs
     to the close is kept, and requests left unanswered are recorded without a status. An answer whose request came before
-    the capture started gets method '?'. Open Nova's own calls (Application-Id OpenNova_…) are marked 'ours'."""
+    the capture started gets method '?'. Open Nova's own calls (Application-Id OpenNova_…) are marked 'ours'.
+    A body or header set the same as the last one of the same method + address is written once: later records carry
+    {'n': bytes, 'same': seq of the record that has it} (a VMP session polls the same answers every few seconds: about
+    1 MB a minute written out in full, 2026-12-03)."""
     def __init__(self, out):
-        self.out, self.conns, self.streams = out, {}, []
+        self.out, self.conns, self.streams, self.last = out, {}, [], {}
 
     def _conn(self, a, b):
         return self.conns.setdefault(frozenset((a, b)), {'q': collections.deque(), 'ws': False, 'srv': None})
@@ -884,6 +896,12 @@ class _CapHttp:
         if q and str(q['hdr'].get('application-id', '')).startswith('OpenNova_'): r['ours'] = True
         if incomplete or (q and q.get('incomplete')): r['incomplete'] = True
         if error: r['error'] = error
+        last = self.last.setdefault((meth, r['url']), {})
+        for k in ('req', 'resp', 'reqh', 'resph'):
+            v = r.get(k)
+            if not v: continue
+            if k in last and last[k][1] == v: r[k] = {'n': v.get('n', 0) if k in ('req', 'resp') else len(v), 'same': last[k][0]}
+            else: last[k] = (r['seq'], v)
         self.out.append(r)
 
     def _ws(self, h, c):

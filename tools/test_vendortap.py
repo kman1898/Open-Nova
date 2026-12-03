@@ -134,6 +134,36 @@ def t_logs():
     try: pl = {x['app']: x for x in V.log_places(3)}
     finally: V.LOG_PLACES = keep
     ok(set(pl) == {'AppA', 'AppB'} and pl['AppA']['files'] == 5 and pl['AppA']['recent'] == 4, 'log folders listed with counts (missing ones skipped): %s' % {k: (v['files'], v['recent']) for k, v in pl.items()})
+    # VMP-like: a preview error 8 times a second (each with a source line) for 40 minutes, the calibration near the start.
+    # Cut by size alone, the last 64 KB is a minute or two of spam; squeezed, the calibration lines are still in.
+    v = os.path.join(base, 'VMP', 'log'); os.makedirs(v)
+    rows = []
+    for s in range(40 * 60):
+        hh, mm, ss = 9, 20 + s // 60, s % 60
+        for k in range(8):
+            rows.append('2026-12-03 %02d:%02d:%02d.%03d [%d] [ERROR] [root] ------------_boundaryStartIndex error \n' % (hh, mm, ss, k * 125, 13472 if k % 2 else 9132))
+            rows.append('//\\home\\jenkins\\lctpro\\src\\jpegreceiver.cpp:290 JpegReceiver::getOneFrame\n')
+        if s == 120:
+            for cid in (136, 137, 138):
+                rows.append('2026-12-03 09:22:00.321 [14136] [INFO ] [root] UpLoadStatusChanged===1,cabid:4075378637275%d \n' % cid)
+    put(os.path.join(v, 'vmp.log'), ''.join(rows).encode())
+    vo = dict(V.report_logs(days=3, max_each=64 * 1024, max_total=200 * 1024, places=[('VMP', v)]))
+    vt = next(t for n, t in vo.items() if n.endswith('vmp.log'))
+    ok(len(vt.encode()) <= 64 * 1024 and all('cabid:4075378637275%d' % c in vt for c in (136, 137, 138)),
+       'a spammy log is squeezed: the calibration 38 minutes back is still in, every cabinet id kept (%d bytes)' % len(vt))
+    ok('2026-12-03 09:59:' in vt and 'more times in 2026-12-03 09:30' in vt and vt.count('09:30:') == 2,
+       'each repeating line kept twice a minute, the rest counted; the newest minute still there')
+    vi = vo['vendor/logs/INDEX.md']
+    ok('whole, ' in vi and 'repeated lines squeezed' in vi, 'INDEX says it was squeezed (all 40 minutes fit): %s' % [x for x in vi.splitlines() if 'vmp.log' in x])
+    s1, d1 = V.squeeze('2026-12-03 10:00:00 [1] a 1\n2026-12-03 10:00:01 [2] a 1\n2026-12-03 10:00:02 [3] a 1\n2026-12-03 10:00:03 [4] a 2\n')
+    ok(d1 == 1 and 'a 2' in s1 and s1.count(' a 1') == 2 and '"a 1" 1 more times' in s1, 'thread ids ignored, numbers in the message kept apart: %r' % s1)
+    ok('  @ jpegreceiver.cpp:290 JpegReceiver::getOneFrame\n' in vt and 'jenkins' not in vt, 'a build machine source path cut to file:line')
+    wo = dict(V.report_logs(days=3, places=places + [('VMP', v)], whole=True))
+    ok(all(isinstance(b, dict) and os.path.isfile(b['file']) for n, b in wo.items() if n != 'vendor/logs/INDEX.md') and any(n.endswith('vmp.log') for n in wo)
+       and any(n.endswith('ucenter.log') and wo[n]['file'].endswith('.gz') for n in wo) and 'every file whole' in wo['vendor/logs/INDEX.md'],
+       'whole (the default report): every log as its file, streamed whole by alpha (a .gz unpacked there)')
+    s2, _ = V.squeeze('2026-12-03 10:00:00 x\n  at System.Net.Http.Send(HttpRequest r)\nC:\\Program Files\\Nova Star\\a.log written\n')
+    ok('  at System.Net.Http.Send(HttpRequest r)' in s2 and 'C:\\Program Files\\Nova Star\\a.log written' in s2, 'other lines without a time left as they are')
 
 
 # ------------------------------------------------------------------ capture import + dumpcap stand-in

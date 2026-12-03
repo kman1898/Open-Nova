@@ -318,7 +318,72 @@ ok(rep3.get('leftOut', 0) >= 1 and rep3['bytes'] < 1024 * 1024 and any(n.endswit
 ok('## Left out' in md3 and 'old-capture.bin' in md3.split('## Left out')[1] and 'REPORT.md' in [n.split('/')[-1] for n in T3] and 'app/project.json' in T3,
    'REPORT.md lists what was left out; REPORT.md and the app files always go in')
 ok('the app uses 8766 instead' in T3.get('logs/console.txt', b'').decode('utf-8'), 'the start window\'s text (console.txt) is in the report')
+rep3e = post('/api/hw/report', dict(payload, anonymise=False, email=True))
+ok(rep3e.get('ok') and not rep3e.get('whole') and rep3e['bytes'] < alpha.REPORT_MAX_MB * 1024 * 1024, '"Small enough to e-mail": the %d MB cap, not whole' % alpha.REPORT_MAX_MB)
 for pth in (big_old, big_new): os.remove(pth)
+
+# whole (the default, any size): big files streamed from disk, whole, scrubbed and anonymised a block at a time
+bigtxt, bigcap = os.path.join(vend, 'vmp-big.nwl'), os.path.join(vend, 'huge.pcapng')
+with open(bigtxt, 'w', encoding='utf-8') as f:
+    f.write('{"first":"192.168.0.11"}\n')
+    for i in range(300000): f.write('{"seq":%d,"url":"http://10.11.12.77:8001/api/v1/screen","resp":"same old answer %08d"}\n' % (i, i))
+    f.write('{"last":true,"password":"tail-secret","ip":"10.11.12.77"}\n')
+with open(bigcap, 'wb') as f: f.write(b'\x0a\x0d\x0d\x0a' + os.urandom(17 * 1024 * 1024))   # over the old 16 MB per-file limit
+rep6 = post('/api/hw/report', dict(payload, anonymise=True))
+z6 = zipfile.ZipFile(rep6['path']); n6 = {n.split('/', 1)[1]: n for n in z6.namelist()}
+bt = z6.read(next(v for k, v in n6.items() if k.endswith('vmp-big.nwl'))).decode('utf-8')
+bc = z6.read(next(v for k, v in n6.items() if k.endswith('huge.pcapng')))
+ok(rep6.get('whole') and bt.count('\n') == 300002 and '"seq":299999' in bt and not any(k.endswith('.TOO-BIG.txt') for k in n6),
+   'whole: a %d MB text file goes in to its last line, nothing left out' % (os.path.getsize(bigtxt) >> 20))
+ok('tail-secret' not in bt and '10.11.12.77' not in bt and '192.168.0.11' not in bt and 'device-A' in bt, 'streamed text scrubbed and anonymised (the same names as the rest, new addresses named too)')
+ok(bc == open(bigcap, 'rb').read(), 'a 17 MB capture goes in byte for byte (was "TOO-BIG" before)')
+for pth in (bigtxt, bigcap): os.remove(pth)
+
+# Send report: the .zip to the build's Nextcloud upload-only link (a stand-in server: the new WebDAV path, then the old one)
+from http.server import BaseHTTPRequestHandler  # noqa: E402
+got = {}
+
+
+class NC(BaseHTTPRequestHandler):
+    new_ok = False
+
+    def do_PUT(self):
+        n = int(self.headers.get('Content-Length') or 0); b = self.rfile.read(n)
+        if self.path.startswith('/cloud/public.php/dav/files/TOK3n/') and NC.new_ok: got['new'] = (self.path, b); code = 201
+        elif self.path.startswith('/cloud/public.php/webdav/') and self.headers.get('Authorization') == 'Basic ' + __import__('base64').b64encode(b'TOK3n:').decode():
+            got['old'] = (self.path, b, self.headers.get('X-Requested-With')); code = 201
+        else: code = 404
+        self.send_response(code); self.send_header('Content-Length', '0'); self.end_headers()
+
+    def log_message(self, *a): pass
+
+
+ncs = ThreadingHTTPServer(('127.0.0.1', 0), NC); threading.Thread(target=ncs.serve_forever, daemon=True).start()
+ok(alpha._upload_target('https://cloud.example.invalid/index.php/s/AbC123') == {'scheme': 'https', 'host': 'cloud.example.invalid', 'port': None, 'base': '', 'token': 'AbC123'}
+   and alpha._upload_target('https://x.invalid/nc/s/T0k/') ['base'] == '/nc' and alpha._upload_target('https://x.invalid/apps/files') is None and alpha._upload_target('') is None,
+   'upload link: a Nextcloud share link (…/s/TOKEN, …/index.php/s/TOKEN, under a sub-folder) or nothing')
+ok(not alpha.state()['uploadTo'] and not post('/api/hw/report/upload', {'name': rep['name']}).get('ok'), 'a build without an upload link: no Send report')
+write_ver(reportUpload='http://127.0.0.1:%d/cloud/s/TOK3n' % ncs.server_address[1])
+
+
+def send(name):
+    s = post('/api/hw/report/upload', {'name': name}); t0 = time.time()
+    while s.get('state') == 'sending' and time.time() - t0 < 30: time.sleep(0.05); s = post('/api/hw/report/upload-status', {})
+    return s
+
+
+ok(alpha.state()['uploadTo'] == '127.0.0.1' and 'TOK3n' not in json.dumps(alpha.state()), 'state: the server name for the button; the link itself stays in the helper')
+s1 = send(rep['name'])
+ok(s1.get('state') == 'done' and got.get('old', ('', b''))[1] == open(rep['path'], 'rb').read() and got['old'][0].endswith('/' + rep['name']) and got['old'][2] == 'XMLHttpRequest',
+   'Send report (older Nextcloud): the whole .zip PUT to /public.php/webdav/<name>, the token as user: %s' % {k: s1.get(k) for k in ('state', 'sent', 'total', 'error')})
+NC.new_ok = True; s2 = send(rep2['name'])
+ok(s2.get('state') == 'done' and got.get('new', ('', b''))[1] == open(rep2['path'], 'rb').read() and s2['sent'] == s2['total'],
+   'Send report (Nextcloud 29+): PUT to /public.php/dav/files/<token>/<name>, progress to the last byte')
+ok(not post('/api/hw/report/upload', {'name': '../../version.json'}).get('ok'), 'only reports this helper made can be sent')
+write_ver(reportUpload='http://127.0.0.1:%d/cloud/s/WRONG' % ncs.server_address[1]); NC.new_ok = False
+s3 = send(rep['name'])
+ok(s3.get('state') == 'failed' and 'link' in s3.get('error', ''), 'a dead link: "not sent" with why (%s)' % s3.get('error'))
+ncs.shutdown(); write_ver()
 
 # ------------------------------------------------------------------ scrub / anonymise units
 sc = alpha.scrub('{"Password": "a", "accessToken":"b", "user":"kept"} cookie: s=1 &password=zz')

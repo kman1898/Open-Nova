@@ -38,7 +38,7 @@ Nova to read it decoded next to the recording.
   request / response headers `reqh` / `resph`, whole bodies — `{n, text}` for UTF-8, `{n, b64}` for anything else; a
   body over 4 MB goes to a side file `diagnostics/<day>/bodies/<recording>_<n>_<req|resp>.bin` and the record holds
   `{n, file, sha256, text: the first 64 KB, preview: true}`; multipart uploads (NCP / file sends) are recorded whole
-  too), `op` (an app request to the helper starting / ending, with `what` = the app action's description), `mark` (app
+  too; in an imported capture a body / header set the same as the last one of the same call is `{n, same: <seq>}`), `op` (an app request to the helper starting / ending, with `what` = the app action's description), `mark` (app
   actions such as "App: a send started", your notes, refusals of the read-only alpha).
 - **Every record made while serving an app request carries `act`**, the id of the user action in the app behind it
   (see Actions below).

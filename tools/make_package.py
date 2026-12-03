@@ -1,7 +1,7 @@
 """make_package.py - one zip with everything needed to run Open Nova on macOS, Windows or Linux (docs/RUNNING.md).
 
     python tools/make_package.py [--with-project] [--out DIR]
-    python tools/make_package.py --alpha [--unlock-code | --no-unlock-code] [--contact ADDRESS] [--out DIR] [--python]
+    python tools/make_package.py --alpha [--unlock-code | --no-unlock-code] [--contact ADDRESS] [--upload LINK] [--out DIR] [--python]
 
 Puts dist/OpenNova-YYYYMMDD.zip next to this folder: the launchers, the app (page, scripts, serve.py / serve.ps1, test
 pages) and the helper (novalink + the Unico / COEX / file modules). Nothing else: no captures, samples, logs or fakes.
@@ -29,6 +29,8 @@ else (2) the console prompt when --unlock-code is given, else (3) by default too
 shared code's salt + hashes only), so `--alpha` alone and CI need no secret. --no-unlock-code = a build that never
 writes to processors.
 --contact ADDRESS (or OPENNOVA_REPORT_CONTACT) = where testers send their reports (else version.json's reportContact).
+--upload LINK (or OPENNOVA_REPORT_UPLOAD) = a Nextcloud "File drop (upload only)" share link: Report a problem's Send
+report uploads the .zip there (version.json reportUpload). Like --contact, it goes only into the built package.
 Reproducible for CI: Python 3.9+ stdlib, paths relative to this folder only, the same on Linux / macOS / Windows; with
 SOURCE_DATE_EPOCH set, the build date and every file time in the zip come from it (the same build id from the same sources).
 """
@@ -262,6 +264,11 @@ def main(argv, ask=getpass.getpass):
         ver = dict(ver, channel='alpha', readOnly=True, build=bt.strftime('%Y%m%d') + '-' + h.hexdigest()[:8])
         if '--contact' in argv: ver['reportContact'] = argv[argv.index('--contact') + 1]
         elif os.environ.get('OPENNOVA_REPORT_CONTACT'): ver['reportContact'] = os.environ['OPENNOVA_REPORT_CONTACT']
+        if '--upload' in argv: ver['reportUpload'] = argv[argv.index('--upload') + 1]
+        elif os.environ.get('OPENNOVA_REPORT_UPLOAD'): ver['reportUpload'] = os.environ['OPENNOVA_REPORT_UPLOAD']
+        if ver.get('reportUpload'):
+            import alpha as al
+            if not al._upload_target(ver['reportUpload']): raise SystemExit('--upload: not a Nextcloud share link (https://host/s/TOKEN): %s' % ver['reportUpload'])
         if '--no-unlock-code' in argv: ver['unlock'] = None
         elif code is not None or '--unlock-code' in argv:
             import alpha as al

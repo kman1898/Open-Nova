@@ -152,12 +152,14 @@ function dgDetailHtml(r) {
   if (r.hex) h += '<pre class="dg-hex">' + esc(dgHex(r.hex)) + '</pre>';
   if (r.kind === 'http') {
     var body = function (b, t) {
-      if (!b) return ''; var s = b.text != null ? b.text : '';
+      if (!b) return '';
+      if (b.same != null) return '<p class="hint">' + t + ' (' + b.n + ' B): the same as record #' + esc(b.same) + '</p>';   // an imported capture writes a repeat once
+      var s = b.text != null ? b.text : '';
       if (b.b64 != null) { try { s = dgHex(Array.prototype.map.call(atob(b.b64.slice(0, 80000)), function (c) { return ('0' + c.charCodeAt(0).toString(16)).slice(-2); }).join('')); } catch (e) { s = b.b64.slice(0, 60000); } }
       else { try { s = JSON.stringify(JSON.parse(s), null, 1); } catch (e) { /* not JSON */ } }
       return '<p class="hint">' + t + ' (' + b.n + ' B' + (b.cut ? ', first 256 KB (an older recording)' : b.file ? ', whole in ' + esc(b.file) + '; the start shown' : b.b64 != null ? ', binary' : '') + ')</p><pre class="dg-hex">' + esc(s.slice(0, 60000)) + '</pre>';
     };
-    var heads = function (o, t) { return o ? '<p class="hint">' + t + '</p><pre class="dg-hex">' + esc(Object.keys(o).map(function (k) { return k + ': ' + o[k]; }).join('\n')) + '</pre>' : ''; };
+    var heads = function (o, t) { if (o && o.same != null && o.n != null && Object.keys(o).length === 2) return '<p class="hint">' + t + ': the same as record #' + esc(o.same) + '</p>'; return o ?'<p class="hint">' + t + '</p><pre class="dg-hex">' + esc(Object.keys(o).map(function (k) { return k + ': ' + o[k]; }).join('\n')) + '</pre>' : ''; };
     h += '<p>' + esc(r.method + ' ' + r.url) + '</p>' + (r.status != null ? '<p>Status ' + r.status + (r.ms != null ? ' · ' + r.ms + ' ms' : '') + '</p>' : '') + (r.error ? '<p class="rcv-bad">' + esc(r.error) + '</p>' : '') +
       heads(r.reqh, 'Sent headers') + body(r.req, 'Sent') + heads(r.resph, 'Answer headers') + body(r.resp, 'Answer');
   }

@@ -148,8 +148,10 @@ hh = {'info': {'version': '0.0.0-test', 'build': 'test', 'alpha': True, 'channel
 mon = [{'t': '2026-11-19T19:09:43.000Z', 'ended': '', 'level': 'error', 'dev': 'H9', 'where': 'S2', 'text': 'OPT1 fiber: no link — ports 1–8 running on backup (OPT2)', 'n': 1},
        {'t': '2026-11-19T19:09:43.000Z', 'ended': '2026-11-19T19:10:00.000Z', 'level': 'warning', 'dev': 'H9', 'where': 'S2 P1', 'text': '10 cabinets mapped, 5 answer', 'n': 2}]
 md = alpha.report_md({'summary': {'app': {}, 'monitor': mon}}, hh)
-ok('## Monitor (errors kept until Clear)' in md and '| 19:09:43 | going on | error | H9 | S2 | OPT1 fiber: no link — ports 1–8 running on backup (OPT2) | 1 |' in md
-   and '| 19:09:43 | 19:10:00 | warning | H9 | S2 P1 | 10 cabinets mapped, 5 answer | 2 |' in md, 'REPORT.md lists Monitor kept errors (going on / ended)')
+import datetime as _dt
+lt = lambda s: _dt.datetime.fromisoformat(s.replace('Z', '+00:00')).astimezone().strftime('%H:%M:%S')   # the browser's UTC -> this computer's clock
+ok('## Monitor (errors kept until Clear)' in md and '| %s | going on | error | H9 | S2 | OPT1 fiber: no link — ports 1–8 running on backup (OPT2) | 1 |' % lt(mon[0]['t']) in md
+   and '| %s | %s | warning | H9 | S2 P1 | 10 cabinets mapped, 5 answer | 2 |' % (lt(mon[1]['t']), lt(mon[1]['ended'])) in md, 'REPORT.md lists Monitor kept errors (going on / ended), in local time')
 ok('## Monitor' not in alpha.report_md({'summary': {'app': {}}}, hh), 'REPORT.md: no Monitor section when nothing is kept')
 
 # ------------------------------------------------------------------ the end probe the H9 answers late (second report, 2026-11-20)
