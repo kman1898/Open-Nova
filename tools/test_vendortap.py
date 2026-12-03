@@ -130,9 +130,7 @@ def t_logs():
     ok('the last 64 KB' in out['vendor/logs/INDEX.md'] or 'the last 63 KB' in out['vendor/logs/INDEX.md'], 'INDEX says a file was cut')
     small = dict(V.report_logs(days=3, max_each=64 * 1024, max_total=40 * 1024, places=places))
     ok(sum(len(t) for n, t in small.items() if n != 'vendor/logs/INDEX.md') <= 40 * 1024 + 2000 and 'left out' in small['vendor/logs/INDEX.md'], 'the total cap holds; what didn’t fit is listed as left out')
-    keep, V.LOG_PLACES = V.LOG_PLACES, places
-    try: pl = {x['app']: x for x in V.log_places(3)}
-    finally: V.LOG_PLACES = keep
+    pl = {x['app']: x for x in V.log_places(3, places=places)}
     ok(set(pl) == {'AppA', 'AppB'} and pl['AppA']['files'] == 5 and pl['AppA']['recent'] == 4, 'log folders listed with counts (missing ones skipped): %s' % {k: (v['files'], v['recent']) for k, v in pl.items()})
     # VMP-like: a preview error 8 times a second (each with a source line) for 40 minutes, the calibration near the start.
     # Cut by size alone, the last 64 KB is a minute or two of spam; squeezed, the calibration lines are still in.
@@ -164,6 +162,102 @@ def t_logs():
        'whole (the default report): every log as its file, streamed whole by alpha (a .gz unpacked there)')
     s2, _ = V.squeeze('2026-12-03 10:00:00 x\n  at System.Net.Http.Send(HttpRequest r)\nC:\\Program Files\\Nova Star\\a.log written\n')
     ok('  at System.Net.Http.Send(HttpRequest r)' in s2 and 'C:\\Program Files\\Nova Star\\a.log written' in s2, 'other lines without a time left as they are')
+
+
+def _pe_str(key, val):
+    """One StringFileInfo String entry as Windows writes it (header, key, padding to 4 bytes, value)."""
+    k = (key + '\0').encode('utf-16-le'); v = (val + '\0').encode('utf-16-le') if val else b''
+    pad = (-(6 + len(k))) % 4
+    body = struct.pack('<HHH', 6 + len(k) + pad + len(v), len(v) // 2, 1) + k + b'\0' * pad + v
+    return body + b'\0' * ((-len(body)) % 4)
+
+
+def t_generic_detect():
+    """Every NovaStar program, not a fixed list: the publisher in the executable, the installed-programs list, rows for
+    programs no list names, and CabinetTool."""
+    exe = b'MZ' + b'\0' * 62 + _pe_str('CompanyName', 'Nova') + _pe_str('FileDescription', 'Coex VMP V1.5.1') + \
+        _pe_str('LegalCopyright', "Xi'an NovaStar Tech Co.,Ltd. All Rights Reserved.") + _pe_str('ProductVersion', '1.5.1')
+    ok(V.pe_company(exe) == "Nova | Xi'an NovaStar Tech Co.,Ltd. All Rights Reserved." and V.NOVA_COMPANY.search(V.pe_company(exe)),
+       'who made an executable: CompanyName + LegalCopyright (VMP says only "Nova" as its company): %r' % V.pe_company(exe))
+    empty = b'MZ' + b'\0' * 62 + _pe_str('CompanyName', '') + _pe_str('FileDescription', 'CabinetTool')
+    ok(V.pe_company(empty) == '' and V._pe_string(empty, 'FileDescription') == 'CabinetTool', 'an empty CompanyName stays empty (CabinetTool has none)')
+    p = os.path.join(TMP, 'vmp_like.exe')
+    with open(p, 'wb') as f: f.write(exe)
+    ok(V.exe_company(p) == V.pe_company(exe) and V.exe_company(p) == V.exe_company(p), 'read from the file (cached)')
+    inst = [{'name': 'CabinetTool V1.1.4.D32', 'version': '1.1.4', 'location': r'C:\Users\you\AppData\Roaming\Nova Star\CabinetTool' + '\\', 'publisher': 'Nova Star'},
+            {'name': 'SmartLCT V3.6', 'version': '', 'location': r'D:\SmartLCT', 'publisher': 'NovaStar'},
+            {'name': 'NovaLCT V5.9.3', 'version': '', 'location': r'C:\Users\you\NovaLCT-5.9.3', 'publisher': 'Nova Star'},
+            {'name': 'NovaBackup', 'version': '20', 'location': r'C:\NB', 'publisher': 'NovaStor'}]
+    ok([e['name'] for e in V.nova_installed(inst)] == ['CabinetTool V1.1.4.D32', 'SmartLCT V3.6', 'NovaLCT V5.9.3'],
+       'the installed-programs list: every entry whose publisher is NovaStar (CabinetTool lives in %APPDATA%, NovaLCT in the user folder)')
+    procs = [{'name': 'CabinetTool.exe', 'pid': 31, 'path': r'C:\Users\you\AppData\Roaming\Nova Star\CabinetTool\Bin\CabinetTool.exe', 'window': True, 'session': 1},
+             {'name': 'Ucenter_win.exe', 'pid': 32, 'path': r'C:\Users\you\AppData\Roaming\Nova Star\CabinetTool\Bin\Ucenter\Ucenter_win.exe', 'window': False, 'session': 1},
+             {'name': 'SmartLCT.exe', 'pid': 33, 'path': r'D:\SmartLCT\Nova Star\SmartLCT.exe', 'window': True, 'session': 1},
+             {'name': 'TestTool.exe', 'pid': 34, 'path': r'D:\Other\TestTool.exe', 'window': True, 'session': 1}]
+    rows = V.match_apps(inst, [], procs, [])
+    rows += V.nova_installed_rows(inst, rows)
+    by = {r['name']: r for r in rows}
+    ok(by['CabinetTool']['installed'] and by['CabinetTool']['running'] == [31] and by['CabinetTool']['family'] == 'coex' and by['UCenter']['running'] == [32],
+       'CabinetTool: installed (its uninstall entry "CabinetTool V…"), running; its own UCenter is the UCenter row')
+    ok(by.get('SmartLCT', {}).get('generic') and by['SmartLCT']['running'] == [33] and 'NovaStar folder' in by['SmartLCT']['about'],
+       'a NovaStar program no list names, running: its own row (%s)' % by.get('SmartLCT', {}).get('about'))
+    ok('NovaStar TestTool' not in by or not by['NovaStar TestTool']['running'], 'another vendor’s TestTool.exe isn’t NovaStar’s')
+    ok('SmartLCT V3.6' in by and not by['SmartLCT V3.6']['running'] and 'NovaLCT V5.9.3' not in by, 'installed, not running: listed from the installed-programs list (NovaLCT is its known row)')
+
+
+def t_generic_logs():
+    """The NovaStar logs wherever they are: the whole "Nova Star" folder (log files only), the Log folders next to every
+    NovaStar program, the Mac's NovaStar folders and containers; each file once, INDEX.md says where it came from."""
+    root = os.path.join(TMP, 'gen'); appdata = os.path.join(root, 'Roaming'); ns = os.path.join(appdata, 'Nova Star')
+    ct = os.path.join(ns, 'CabinetTool', 'Bin')
+    now = time.time()
+    def put(p, data=b'x\n', age=0):
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'wb') as f: f.write(data)
+        os.utime(p, (now - age * 86400, now - age * 86400))
+    put(os.path.join(ct, 'Ucenter', 'logs', 'exceptionLog', '2026-12-03.txt'), b'ucenter exception token=abc123secret\n')   # 5 folders down
+    put(os.path.join(ct, 'Ucenter', 'logs', 'ucenter.log'), b'ucenter line\n')
+    put(os.path.join(ct, 'Log', 'CabinetTool.log'), b'cabinet tool started\n')
+    put(os.path.join(ct, 'CommonData', 'default.txt'), b'old default\n', age=300)            # 2025 defaults: not logs, old
+    put(os.path.join(ct, 'CommonData', 'fresh.txt'), b'a settings file\n')                   # new but not a log
+    put(os.path.join(ct, 'NovaTestTool', 'logconfig', 'log4net.json'), b'{"level":"debug"}\n') # a log CONFIG folder
+    put(os.path.join(ct, 'settings.json'), b'{}\n')
+    put(os.path.join(ns, 'V2Log.txt'), b'v2 log line\n')                                      # %APPDATA%\Nova Star\V2Log.txt
+    put(os.path.join(ns, 'NovaLCT', 'Bin', 'Log', 'lct.log'), b'lct\n')
+    exe_dir = os.path.join(root, 'Programs', 'NovaLCT-5.9.3', 'Bin', 'MonitorDaemon')       # a NovaStar program outside any NovaStar folder
+    put(os.path.join(exe_dir, 'MonitorDaemon.exe'), b'MZ')
+    put(os.path.join(os.path.dirname(exe_dir), 'Log', 'monitor.txt'), b'monitor said hello\n')
+    put(os.path.join(exe_dir, 'logs', 'daemon.log'), b'daemon\n')
+    home = os.path.join(root, 'mac')
+    put(os.path.join(home, 'Library', 'Logs', 'NovaStar ViPlex', 'viplex.log'), b'viplex\n')
+    put(os.path.join(home, 'Library', 'Application Support', 'NovaStar', 'SmartLCT', 'logs', 'a.txt'), b'smartlct\n')
+    put(os.path.join(home, 'Library', 'Application Support', 'NovaStar', 'SmartLCT', 'prefs.json'), b'{}\n')
+    put(os.path.join(home, 'Library', 'Containers', 'com.novastar.vplayer', 'Data', 'Library', 'Logs', 'p.log'), b'player\n')
+    put(os.path.join(home, 'Library', 'Logs', 'Novation', 'n.log'), b'not novastar\n')
+    win = V.generic_log_places(win=True, mac=False, roots=[appdata], exes=[('NovaLCT monitoring', os.path.join(exe_dir, 'MonitorDaemon.exe'), 'running')])
+    mac = V.generic_log_places(win=False, mac=True, home=home, exes=[])
+    known = [('CabinetTool', os.path.join(ct, 'Log')), ('NovaLCT', os.path.join(ns, 'NovaLCT', 'Bin', 'Log'))]
+    out = dict(V.report_logs(days=3, places=known + win + mac))
+    names = sorted(n for n in out if n != 'vendor/logs/INDEX.md')
+    def has(s): return any(n.lower().endswith(s.lower()) for n in names)     # Windows: Log / log are one folder
+    ok(has('CabinetTool/Bin/Ucenter/logs/exceptionLog/2026-12-03.txt') and has('Ucenter/logs/ucenter.log') and has('Roaming-Nova_Star/V2Log.txt'),
+       'the "Nova Star" folder walked: CabinetTool’s UCenter exceptionLog 5 folders down, V2Log.txt at its root')
+    ok(not any(x in ' '.join(names) for x in ('default.txt', 'fresh.txt', 'log4net.json', 'settings.json', 'prefs.json', '/n.log', 'Novation')),
+       'a broad folder gives only logs: not CabinetTool’s CommonData defaults, settings, a logconfig folder, a Mac prefs file, Novation: %s' % names)
+    ok(has('NovaLCT_monitoring/Bin-Log/monitor.txt') and has('MonitorDaemon-logs/daemon.log'), 'the Log folders next to / one up from a NovaStar program outside any NovaStar folder')
+    ok(has('viplex.log') and has('SmartLCT/logs/a.txt') and has('Logs/p.log'), 'macOS: ~/Library/Logs and Application Support NovaStar folders, com.novastar.* containers')
+    ok(sum(1 for n in names if n.endswith('CabinetTool.log')) == 1 and any(n.startswith('vendor/logs/CabinetTool/') and n.endswith('CabinetTool.log') for n in names)
+       and sum(1 for n in names if n.endswith('lct.log')) == 1, 'a file two places reach is in once, under the known place’s name')
+    idx = out['vendor/logs/INDEX.md']
+    ok('| Found by |' in idx and 'every NovaStar folder in' in idx and 'one folder up from MonitorDaemon.exe (running)' in idx and 'a known place' in idx,
+       'INDEX.md says where each came from')
+    ok('abc123secret' not in ''.join(t for t in out.values() if isinstance(t, str)), 'scrubbed as always')
+    ok(V._logish('exceptionLog') and V._logish('V2Log') and V._logish('LogInfo') and V._logish('Logs') and not V._logish('logconfig')
+       and not V._logish('login') and not V._logish('catalog') and not V._logish('Bin') and not V._logish('log4net') and V._logish('app_log'),
+       'what counts as a log name')
+    pl = V.log_places(3, places=known + win)
+    g = [x for x in pl if x['how'].startswith('every NovaStar folder')]
+    ok(g and g[0]['recent'] == 3, 'log_places lists them with where they came from (the files a known place has are counted there): %s' % [(x['app'], x['recent'], x['how']) for x in pl])
 
 
 # ------------------------------------------------------------------ capture import + dumpcap stand-in
@@ -769,7 +863,7 @@ def t_report():
     ok('## NovaStar apps on this computer' in md and '| NovaLCT | 5.9.2 | yes (PID 1) | 192.168.0.10:5200 |' in md and 'vendor/captures/' in md, 'REPORT.md section')
 
 
-for t in (t_parsing, t_scrub, t_logs, t_import, t_dumpcap, t_relay_lct, t_relay_unico, t_relay_coex, t_relay_lossless_http, t_relay_lossless_lct,
+for t in (t_parsing, t_scrub, t_logs, t_generic_detect, t_generic_logs, t_import, t_dumpcap, t_relay_lct, t_relay_unico, t_relay_coex, t_relay_lossless_http, t_relay_lossless_lct,
           t_relay_refusals, t_bridge_parts, t_bridge_usb, t_bridge_more, t_report):
     try: t()
     except Exception as e:  # noqa: BLE001

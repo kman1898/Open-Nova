@@ -2,7 +2,7 @@
 // hasn't met yet (tools/vendortap.py, docs/VENDOR_CAPTURE.md). User, 2026-10-28: "what about a tool in it that will detect LCT,
 // VMP and Unico to diagnose what all they send and receive from there too".
 //   - On this computer: which of them are installed / running, versions, whom they talk to (read-only).
-//   - Their logs: listed here; Help ▸ Report a problem has the opt-in box (vndLogsWanted remembers the choice).
+//   - Their logs: listed here; every problem report carries them whole (no opt-in since 2026-12-03).
 //   - Wireshark capture: the filter per family and the steps; Add capture… imports a .pcap / .pcapng into the day's
 //     diagnostics/<day>/vendor/ (decoded like the recorder's .nwl, the original kept) so the next report carries it.
 //     With dumpcap here, Start / Stop runs it (never elevated: when it needs admin, the steps are the way).
@@ -19,7 +19,7 @@
 //     Unico is open, Windows' own packet recorder (pktmon; macOS: tcpdump) records what it says to the processors — Open Nova
 //     only listens, nothing is in the way. Its line (vndNet) sits under the USB one; its only button: Allow recording
 //     (Windows asks once per session). The relay is the expert option under Advanced.
-// Owns: vnd, VND_FAM, vndPost, vndLogsWanted, vndKb, vndOpen, vndClose, vndLoad, vndRender, vndSteps, vndImport, vndCapture,
+// Owns: vnd, VND_FAM, vndPost, vndKb, vndOpen, vndClose, vndLoad, vndRender, vndSteps, vndImport, vndCapture,
 // vndRelay, vndPoll, vndBindDlg, bindVendor, vndUsbSec, vndUsb, vndUsbWait, vndAuto, vndAutoPoll, vndAutoHtml, vndAutoShow, vndAutoGo,
 // vndNet, vndNetGo.
 // Depends on: app-core ($, esc, toast), app-log (log), drv-core (DRV), app-rcvguard (rcvB64), app-shell (setTab),
@@ -38,7 +38,6 @@ function vndPost(path, body) {   // straight to the helper (not DRV.post: nothin
     .then(function (r) { return r.json(); });
 }
 // Help ▸ Report a problem's "NovaStar apps' logs" box starts ticked when the tester asked for it here (this browser only).
-function vndLogsWanted() { try { return localStorage.getItem('on.vendorLogs') === '1'; } catch (e) { return false; } }
 function vndKb(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(n ? 1 : 0, Math.round(n / 1024)) + ' KB'; }
 
 function vndOpen() {
@@ -112,8 +111,7 @@ function vndRender() {
   h += sec('logs', 'Their logs', L.length ? rn + ' files, ' + vndKb(rb) + ' changed in the last ' + (vnd.logs.days || 3) + ' days' : 'none found',
     (L.length ? '<ul class="vnd-list">' + L.map(function (p) { return '<li title="' + esc(p.path) + '">' + esc(p.app) + ': ' + esc(p.path.split(/[\\/]/).slice(-3).join('/')) +
       ' <span class="hint">' + p.recent + ' / ' + p.files + ' files' + (p.newest ? ', newest ' + esc(p.newest) : '') + '</span></li>'; }).join('') + '</ul>' : '') +
-    '<label class="chk" title="Help ▸ Report a problem then starts with “NovaStar apps’ logs” ticked (this browser). They go in capped (40 MB) with passwords and keys hidden."><input type="checkbox" id="vndLogs"' +
-    (vndLogsWanted() ? ' checked' : '') + '> Add them to problem reports</label>');
+    '<p class="hint">Every problem report carries them whole (passwords and keys hidden).</p>');
   // Wireshark
   var c = D.capture || {}, f = vnd.fam === 'host' ? (vnd.ip ? 'host ' + vnd.ip : 'host <processor IP>') : D.filters[vnd.fam];
   var tools = [c.wireshark ? 'Wireshark' : '', c.dumpcap ? 'dumpcap' : '', c.tcpdump ? 'tcpdump' : ''].filter(Boolean).join(', ');
@@ -328,7 +326,6 @@ function vndBindDlg(d) {
   d.addEventListener('change', function (e) {
     var t = e.target;
     if (t.id === 'vndFile') { vndImport(t.files[0]); t.value = ''; }
-    else if (t.id === 'vndLogs') { try { localStorage.setItem('on.vendorLogs', t.checked ? '1' : '0'); } catch (x) { /* private window */ } log('vendor_logs_in_reports', { on: t.checked }); }
     else if (t.id === 'vndKind') { vnd.kind = t.value; vndRender(); }
     else if (t.id === 'vndIface') vnd.iface = t.value;
   });

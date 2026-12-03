@@ -15,6 +15,7 @@ API (the one VMP's XCenter uses), docs\\COEX_DRIVER_API.md. Python standard libr
 """
 import json, socket, struct, sys, time, urllib.error, urllib.parse, urllib.request, uuid
 import wirelog   # the flight recorder (every REST call and announcement)
+import panels as panelkit   # what every family's "read all panels" shares (flatten, what differs)
 
 APP_ID = 'OpenNova_' + str(uuid.uuid4())
 PORT_MAX = 659722                      # 1G port at 8-bit / 60 Hz when the card doesn't say (MX40 Pro) [R]
@@ -277,6 +278,49 @@ def identify(dev):
                 if mid.get(str(c['id'])): c['ident']['modelId'] = mid[str(c['id'])]
     return [{'dst': ci, 'port': int(p), 'index': c['index'], 'cabinetId': str(c['id']), 'id': c['ident']}
             for ci, card in enumerate(d['cards']) for p, lst in card['ports'].items() for c in lst]
+
+
+# every panel's own settings, read the way VMP reads them (GETs with a port list; live on a tester's MX40 Pro, 2026-12-03:
+# the new-card panel had calibration off, effect mode 4, thermal amount 68 while the other two had on / 6 / 0)
+PANEL_READS = (('displayparams', 'device/cabinet/displayparams', 'type'),   # brightness, gamma, CT, calibration switches, effect mode, thermal, HDR
+               ('baseinfo', 'device/cabinet/baseinfo', 'type'),             # card name, serial, firmware, what the card can do
+               ('rx', 'device/cabinet/rx', 'type'),                         # card firmware, port / card index
+               ('flags', 'device/cabinet/flags', 'type'))                   # the modules on each card
+
+
+def panels(dev):
+    """Read-only, for Report a problem (user, 2026-12-03: "read all panels and record them"): every receiving card's
+    settings and state as VMP reads them. -> {ok, panels: [{cabinetId, port, index, card, serial, fpga, mcu, modules,
+    settings: {field: value}}], differ: {field: [value per panel]}, screen: {...}, raw: {read: answer | {error}}}.
+    Each read on its own: one failing (an older firmware) doesn't stop the others."""
+    info = dev.info()
+    pl = [{'outputCardID': c['id'], 'canvasID': c['canvasId'], 'outputIDs': c['ports']} for c in info['cards']]
+    raw = {}
+    for key, path, _ in PANEL_READS:
+        try: raw[key] = dev.get(path, {'type': 1, 'portList': pl})
+        except (CoexError, OSError, ValueError) as e: raw[key] = {'error': '%s: %s' % (type(e).__name__, e)}
+    for key, path in (('characteristic', 'device/correctionop/screens/0/characteristic'), ('imagequality', 'device/correctionop/screens/0/imagequality/info'),
+                      ('screen', 'screen/displayparams')):
+        try: raw[key] = dev.get(path)
+        except (CoexError, OSError, ValueError) as e: raw[key] = {'error': '%s: %s' % (type(e).__name__, e)}
+    lst = lambda k: raw[k] if isinstance(raw.get(k), list) else []   # noqa: E731
+    ids = [str(x.get('cabinetID')) for x in lst('displayparams')] or [str(x.get('id')) for x in lst('baseinfo')]
+    try:   # the module flash check (VMP's "flash check" before loading from module flash): a read, ~1 s
+        raw['flashlinkstate'] = dev.get('device/correctionop/cabinets/flashlinkstate', {'cids': [int(i) for i in ids if i.isdigit()]}) if ids else []
+    except (CoexError, OSError, ValueError) as e: raw['flashlinkstate'] = {'error': '%s: %s' % (type(e).__name__, e)}
+    base = {str(x.get('id')): x for x in lst('baseinfo')}
+    rx = {str(x.get('cabinetID')): x for x in lst('rx')}
+    mods = {str(x.get('id')): len(x.get('recvcardflags', [{}])[0].get('moduleflags') or []) if x.get('recvcardflags') else None for x in lst('flags')}
+    flash = {str(x.get('rvcardId')): [m.get('checkCode') for m in x.get('flashCheckResults') or []] for x in lst('flashlinkstate')}
+    out = []
+    for dp in lst('displayparams') or [{'cabinetID': i} for i in ids]:
+        cid = str(dp.get('cabinetID')); b, r = base.get(cid, {}), rx.get(cid, {})
+        out.append({'cabinetId': cid, 'port': r.get('portIndex'), 'index': r.get('cardIndex'), 'card': b.get('rvCardName') or r.get('name'),
+                    'serial': b.get('serialNo'), 'fpga': b.get('userVer') or r.get('prgVer'), 'mcu': b.get('mcuVer') or r.get('mcuVer'),
+                    'modules': mods.get(cid), 'flashOk': (all(c == 0 for c in flash[cid]) if flash.get(cid) else None),
+                    'settings': panelkit.flat({k: v for k, v in dp.items() if k not in ('cabinetID', 'effectAdjustLimits')})})   # every setting the card reports
+    return {'ok': True, 'panels': out, 'differ': panelkit.differ(out), 'screen': {'characteristic': raw.get('characteristic'), 'imagequality': raw.get('imagequality'),
+            'displayparams': raw.get('screen')}, 'raw': raw}
 
 
 def detect(dev, refresh=False, info=None):
@@ -586,6 +630,8 @@ def handle(path, body, log):
                 'gamma': p.get('gamma'), 'colorTemp': p.get('colorTemperature'),
                 'gamut': names.get(gn), 'gamutName': gn, 'bitDepth': bd,
                 'lowLatency': o.get('lowDelay') if 'lowDelay' in o else None}
+    if path == '/api/coex/panels':                       # read-only: every panel's settings and state (Report a problem)
+        return panels(dev)
     if path == '/api/coex/read-backup':                  # port backup pairs per output card [[card, masterPort, backupPort]]
         info = dev.info(); slot = {c['id']: i for i, c in enumerate(info['cards'])}; out = []
         for cid, pairs in current_backup(dev).items():

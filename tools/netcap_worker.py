@@ -6,13 +6,16 @@ directly, as always; this only listens, the way Wireshark does. If anything here
 Windows: pktmon (Windows 10 2004+ / 11, built in; nothing installed). Only administrators may start it, so Open Nova's helper
 starts THIS script once per session through Windows' permission prompt (ShellExecute "runas", the tester's one "Allow
 recording"); the helper itself is never elevated. macOS [I] untested: tcpdump, started the same way with the tester's
-admin password (osascript), one tcpdump per network interface, files handed to the tester's user (-Z).
+admin password (osascript), one tcpdump per network interface, files handed to the tester's user (-Z), filtered on every
+NovaStar port range (--ranges; tcpdump takes ranges).
 
 What it does, and nothing else (it never runs anything the helper asks for: the commands are fixed here, the helper's
 control file only says on / off / cut / quit):
   - at start: pktmon already running? Ours from an earlier session that crashed (its log file is in our netcap-work
     folder) -> stopped and converted. Anyone else's -> state "busy", nothing touched, exit.
-  - "on": packet filters for the NovaStar ports (pktmon allows 32; single ports, no ranges), then
+  - "on": packet filters (pktmon allows 32; single ports, no ranges): the NovaStar ports, and an address filter for each
+    processor the helper has seen (control.json "ips"; checked here: private IPv4 only; a change = a cut with new filters),
+    then
     pktmon start --capture --comp nics --pkt-size 0 -f <run>\\nova.etl -s <MB> -m multi-file   (whole packets, one copy
     per network adapter, a new file every <MB>)
   - "off": pktmon stop, each .etl -> .pcapng (pktmon etl2pcap; the .etl, our own temporary file, goes once its .pcapng is
@@ -132,22 +135,64 @@ def etl_dir_of(path):
 
 
 # ------------------------------------------------------------------ Windows: pktmon
+MAX_FILTERS = 32
+
+
+def _ports(v):
+    """Port numbers from the helper (a list, or '3800,5200'): only whole numbers 1-65535, in order, once each."""
+    items = v if isinstance(v, list) else str(v or '').split(',')
+    out = []
+    for p in items:
+        p = str(p).strip()
+        if p.isdigit() and 0 < int(p) < 65536 and int(p) not in out: out.append(int(p))
+    return out
+
+
+def _ips(v):
+    """Processor addresses from the helper: only private IPv4 addresses (never loopback / multicast / broadcast / any)."""
+    import ipaddress
+    out = []
+    for x in (v if isinstance(v, list) else []):
+        try: a = ipaddress.IPv4Address(str(x).strip())
+        except ValueError: continue
+        if a.is_private and not (a.is_loopback or a.is_multicast or a.is_unspecified or a.is_reserved) and str(a) not in out: out.append(str(a))
+    return out
+
+
+def filter_spec():
+    """(ports, addresses) to filter: control.json's (the helper adds each processor it sees), else --ports. At most 32
+    filters in all, the ports first (the helper already makes them fit)."""
+    c = control()
+    ports = (_ports(c.get('ports')) or _ports(A.get('ports')))[:MAX_FILTERS]
+    return ports, _ips(c.get('ips'))[:MAX_FILTERS - len(ports)]
+
+
 def filters_on():
+    """pktmon's filters: one per port (-p) and one per processor address (-i: [I] live-unconfirmed that it matches source
+    or destination, as the docs say). -> how many were set."""
     pm('filter', 'remove')
+    ports, ips = filter_spec()
     n = 0
-    for port in [p for p in str(A.get('ports') or '').split(',') if p.strip().isdigit()][:32]:
-        rc, out = pm('filter', 'add', 'OpenNova%s' % port, '-p', port, timeout=30)
+    for port in ports:
+        rc, out = pm('filter', 'add', 'OpenNova%d' % port, '-p', str(port), timeout=30)
         if rc == 0: n += 1
         else: log('filter %s not added: %s' % (port, out[-200:]))
+    for i, ip in enumerate(ips):
+        rc, out = pm('filter', 'add', 'OpenNovaIP%d' % (i + 1), '-i', ip, timeout=30)
+        if rc == 0: n += 1
+        else: log('filter %s not added: %s' % (ip, out[-200:]))
+    S['spec'] = [ports, ips]
+    if ips: log('filters: %d ports + processors %s' % (len(ports), ', '.join(ips)))
     return n
 
 
 def win_start(keep_filters=False):
-    """keep_filters: a cut — the port filters set for the run before are still there (pktmon stop leaves them), so the
-    recorder is back after one call instead of 30 or so."""
+    """keep_filters: a cut — the filters set for the run before are still there (pktmon stop leaves them), so the
+    recorder is back after one call instead of 30 or so; unless the helper asked for other filters (a new processor)."""
     S['run'] += 1
     run = os.path.join(A['dir'], 'run%d' % S['run']); os.makedirs(run, exist_ok=True)
-    n = S.get('filters', 0) if keep_filters and S.get('filters') else filters_on()
+    same = list(map(list, filter_spec())) == S.get('spec')
+    n = S.get('filters', 0) if keep_filters and S.get('filters') and same else filters_on()
     S['filters'] = n
     if not n: S['state'], S['error'] = 'failed', 'no packet filter could be set'; log(S['error']); return False
     rc, out = pm('start', '--capture', '--comp', 'nics', '--pkt-size', '0', '-f', os.path.join(run, 'nova.etl'),
@@ -255,9 +300,22 @@ def mac_ifaces():
     return [n for n in names if n.startswith(('en', 'bridge'))] or ['en0']
 
 
+PRIVATE_NETS = '(net 10.0.0.0/8 or net 172.16.0.0/12 or net 192.168.0.0/16 or net 169.254.0.0/16)'
+
+
 def mac_filter():
-    ports = [p for p in str(A.get('ports') or '').split(',') if p.strip().isdigit()]
-    return ' or '.join('port %s' % p for p in ports) or 'port 5200'
+    """tcpdump's filter from --ranges ('80,3800,5200-5232,…'; tcpdump takes ranges, so every NovaStar port is in), else
+    --ports. Port 80 (the H's web API) only to private addresses: not the Mac's web browsing."""
+    out = []
+    for t in str(A.get('ranges') or '').split(','):
+        t = t.strip()
+        a, _, b = t.partition('-')
+        if not (a.isdigit() and (not b or b.isdigit())): continue
+        if b and int(b) > int(a): out.append('portrange %d-%d' % (int(a), int(b)))
+        elif int(a) == 80: out.append('(tcp port 80 and %s)' % PRIVATE_NETS)
+        else: out.append('port %d' % int(a))
+    if not out: out = ['port %d' % p for p in _ports(A.get('ports'))]
+    return ' or '.join(out) or 'port 5200'
 
 
 def mac_start():

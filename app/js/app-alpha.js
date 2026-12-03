@@ -312,10 +312,10 @@ function alphaReportOpen(pre) {
     box('rpProject', 'The project', 'Screens, cabinets, wiring, processors as Open Nova has them') +
     box('rpRec', 'Recordings of this session', 'Everything Open Nova said to the processors and what they answered (Tools ▸ Diagnostics)') +
     box('rpLogs', 'Logs', 'Open Nova’s own logs: what you clicked, what happened') +
-    box('rpProc', 'Processor info', 'Models, IDs, firmware, receiving cards, links, what the search found — read from the processors now, nothing written') +
+    box('rpProc', 'Processor info', 'Models, IDs, firmware, receiving cards, every panel’s settings (calibration, thermal, brightness, gamma — and which panels differ), links, what the search found — read from the processors now, nothing written') +
     box('rpSys', 'System', 'OS, CPU, browser and Python; USB / COM drivers and libraries; the firewall’s rules for Open Nova’s Python; which programs use the search ports; the start window’s text; your name / contact from the intro') +
-    // opt-in (app-vendor.js / tools/vendortap.py): NovaLCT / VMP / Unico's own log files, last 3 days, whole (cut only for e-mail), scrubbed
-    '<label class="chk" title="NovaLCT, VMP and Unico’s own log files from this computer (last 3 days, whole; passwords and keys hidden) — Tools ▸ Vendor Apps"><input type="checkbox" id="rpVendor"' + (typeof vndLogsWanted === 'function' && vndLogsWanted() ? ' checked' : '') + '> NovaStar apps’ logs</label></div>' +
+    // NovaStar programs' own logs (tools/vendortap.py): always in, whole, scrubbed (2026-12-03: no opt-in any more)
+    '</div>' +
     '<label class="chk" title="Private addresses become device-A, device-B … the same in every file; your home folder becomes ~"><input type="checkbox" id="rpAnon"> Anonymise IP addresses</label>' +
     '<p class="hint">Passwords, tokens and logins are always left out. ' + (up ? 'Nothing is uploaded until you press <b>Send report</b>.' : 'Nothing is uploaded: you get one .zip to send' + (c ? ' to <b>' + esc(c) + '</b>' : '') + '.') + '</p>' +
     '<p id="rpMsg" class="hint" role="status"></p>',
@@ -361,7 +361,8 @@ function alphaSummary(o, reads) {
       if (lv) lv.cards.forEach(function (c) { Object.keys(c.ports || {}).forEach(function (p) { n += c.ports[p].length; }); });
       return { name: deviceLabel(d), model: d.model, modelName: procModel(d.model).name, known: !procUnset(d),
         link: d.hw ? { kind: d.hw.kind, host: d.hw.host, port: d.hw.port, name: d.hw.name, modelId: hx(d.hw.modelId), senders: d.hw.senders || [], sn: d.hw.sn || '' } : null,
-        detected: lv ? n + ' cabinets' : d.hw ? 'not detected yet' : '', firmware: fwOf(d, rd['device-info']), cards: cardsOf(rd['receiving-cards']) };
+        detected: lv ? n + ' cabinets' : d.hw ? 'not detected yet' : '', firmware: fwOf(d, rd['device-info']), cards: cardsOf(rd['receiving-cards']),
+        panels: rd.panels ? (rd.panels.ok ? { panels: rd.panels.panels || [], differ: rd.panels.differ || {} } : { error: rd.panels.error || 'not read' }) : null };
     }) : [],
     errors: errs.slice(-50),
     // Monitor's errors kept until Clear (app-health.js hlt.log: still going first), as the tester saw them
@@ -374,7 +375,7 @@ function alphaSummary(o, reads) {
 function alphaReportGo() {
   if (alpha.busy) return;
   var o = { project: $('rpProject').checked, recordings: $('rpRec').checked, logs: $('rpLogs').checked, processors: $('rpProc').checked, system: $('rpSys').checked,
-    vendorLogs: !!($('rpVendor') && $('rpVendor').checked) };
+    vendorLogs: true };
   var text = $('rpText').value, anon = $('rpAnon').checked;
   var pe = $('rpErr') && $('rpErr').value ? alphaErr.list.filter(function (e) { return String(e.id) === $('rpErr').value; })[0] : null;
   alpha.busy = true; $('alGo').disabled = true; $('rpMsg').textContent = o.processors ? 'Reading the processors (read-only)…' : 'Making the report…';

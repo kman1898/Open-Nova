@@ -8,7 +8,7 @@ what those apps do, in the same form as Open Nova's own recordings. Code: `tools
 `/api/hw/vendor/*`), `app/js/app-vendor.js` (the window), tests `tools/test_vendortap.py`.
 
 Everything is written to the day's recording folder, **`diagnostics/<YYYY-MM-DD>/vendor/`**, which Help ▸ Report a problem
-carries whole (`tools/alpha.py` `SESSION_DIRS`; each file up to 16 MB, bigger ones are named in the report instead):
+carries whole (`tools/alpha.py` `SESSION_DIRS`; every file of the last 7 days, no size limit):
 
 | Folder | What |
 |---|---|
@@ -61,6 +61,9 @@ it isn't asked again until Open Nova starts again. `OPENNOVA_NET_CAPTURE=0` turn
 - Off (the app closed): `pktmon stop`, then `pktmon etl2pcap` for each file, the filters removed, and the `.etl` removed once
   its `.pcapng` is written (it is our own temporary file). The helper moves each `.pcapng` to `diagnostics/<day>/vendor/captures/<time>_NovaLCT_network[_n].pcapng`
   and decodes it next to it into a `.nwl` of the same name (`wirelog.from_capture`).
+  - Traffic it doesn't decode (another protocol on a recorded port, TLS, other UDP) is not dropped: each conversation is
+    one `flow` record (both ends, packets, bytes, first / last time, its first 64 bytes), and non-IPv4 packets are counted
+    in one note. The bytes themselves are in the `.pcapng`.
   - Every record carries `app`: the program on this computer, from Windows' connection table (iphlpapi, sampled while
     recording). Open Nova's own traffic to the same processor is marked `Open Nova`.
   - The same IP packet logged twice (pktmon) counts once.
@@ -125,11 +128,12 @@ NeoController, Unico, UCenter, UServer. Seen on the VM (2026-10-28): NovaLCT 5.9
 MarsServerProvider 3.1.1912.1001, VMP 1.5.1, Unico 2.8.0; services UCenter (`C:\Program Files\UCenter\ucenter\ucenter_win.exe`)
 and VMPXCenter running. The report's REPORT.md gets a "NovaStar apps on this computer" table and `vendor/apps.json`.
 
-## 2. The vendor apps' logs (opt-in)
+## 2. The vendor apps' logs (in every report)
 
-Help ▸ Report a problem ▸ **NovaStar apps' logs** (unticked by default; the window's *Add them to problem reports* makes it
-start ticked in that browser). Collected at report time, not copied anywhere first: files changed in the **last 3 days**,
-newest first, **the last 4 MB of each** (whole lines), **40 MB in all**; `.gz` rotations unpacked, UTF-16 read as text.
+Every Help ▸ Report a problem carries them (since 2026-12-03; until then a **NovaStar apps' logs** tick box, off by
+default). Collected at report time, not copied anywhere first: files changed in the **last 7 days** (`alpha.REPORT_DAYS`),
+newest first, **every file whole**; `.gz` rotations unpacked, UTF-16 read as text. (A size-capped report, tests only:
+the last 4 MB of each, whole lines, 40 MB in all.)
 `vendor/logs/INDEX.md` lists every file with what was cut or left out. Scrubbed (`vendortap.scrub`, then the report's own
 scrub): `"password":"…"`, `password=…`, `Token:…`, `Authorization: Bearer …`, licence / serial / activation keys,
 session ids, cookies, and prose like UCenter's `token store successful:<token>`.
@@ -173,7 +177,9 @@ their own password).
 **Add capture…** sends the file to the helper (`/api/hw/vendor/import`, up to 300 MB): the original is kept unchanged in
 `vendor/captures/` and decoded by `wirelog.from_capture` (NovaLCT frames on any TCP port with round-trip times, echoes,
 discovery on 3800 / 5600 / 54622, HTTP whole with each request paired with its answer, WebSocket frames; until 2026-12
-only the HTTP request / status lines were decoded). A body or header set the same as the last one of the same call is
+only the HTTP request / status lines were decoded). Everything else shows as `flow` records, one per TCP conversation /
+UDP pair / other IP protocol (ends, packets, bytes, first / last time, the first 64 bytes), plus one note counting
+packets that aren't IPv4 (IPv6, ARP …): nothing in a capture disappears without a trace. A body or header set the same as the last one of the same call is
 written once; the repeats hold `{n, same: <seq>}` (VMP polls the same answers every few seconds), and Export to
 Wireshark writes each one out whole again. The original goes into the report **as it is, not scrubbed**: a vendor app's login (Unico's
 default `MTIzNDU2`) can be in it.

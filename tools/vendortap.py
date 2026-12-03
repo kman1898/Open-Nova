@@ -46,24 +46,41 @@ IS_WIN, IS_MAC = sys.platform == 'win32', sys.platform == 'darwin'
 _lock = threading.Lock()
 
 # ------------------------------------------------------------------ the vendor apps
-# id, name, family, executables (lower case, as the process list shows them), installed-programs name, macOS bundle name
+# id, name, family, executables (lower case, as the process list shows them), installed-programs name, macOS bundle name;
+# ui: True = its window being open starts a network recording (tools/netcap.py), False = a background program / service
+# (only tagged in recordings, never a trigger), None = decided like any other NovaStar program (a visible window: is_ui).
+# Every OTHER program from NovaStar is found too (nova_program: its folder / publisher / bundle id), so this list only adds
+# names, families and the known services.
 APPS = [
-    {'id': 'novalct', 'name': 'NovaLCT', 'family': 'lct', 'exe': ['novalct.exe'], 'reg': r'^NovaLCT(?!\s*Lite)', 'mac': r'^NovaLCT'},
-    {'id': 'novalct-lite', 'name': 'NovaLCT Lite', 'family': 'lct', 'exe': ['novalct lite.exe'], 'reg': r'^NovaLCT\s*Lite', 'mac': None},
+    {'id': 'novalct', 'name': 'NovaLCT', 'family': 'lct', 'exe': ['novalct.exe'], 'reg': r'^NovaLCT(?!\s*Lite)', 'mac': r'^NovaLCT', 'ui': True},
+    {'id': 'novalct-lite', 'name': 'NovaLCT Lite', 'family': 'lct', 'exe': ['novalct lite.exe'], 'reg': r'^NovaLCT\s*Lite', 'mac': None, 'ui': True},
     {'id': 'mars', 'name': 'MarsServerProvider', 'about': 'NovaLCT’s Mars server', 'family': 'lct', 'exe': ['marsserverprovider.exe'], 'reg': None, 'mac': None},
     {'id': 'lct-monitor', 'name': 'NovaLCT monitoring', 'about': 'LCT XCenter, MonitorDaemon', 'family': 'lct',
      'exe': ['lct_xcenter.exe', 'monitordaemon.exe', 'novamonitormanager.exe'], 'reg': None, 'mac': None},
-    {'id': 'vmp', 'name': 'VMP', 'family': 'coex', 'exe': ['vmp.exe', 'vmp'], 'reg': r'\bVMP\b', 'mac': r'^(Coex )?VMP'},
+    {'id': 'vmp', 'name': 'VMP', 'family': 'coex', 'exe': ['vmp.exe', 'vmp'], 'reg': r'\bVMP\b', 'mac': r'^(Coex )?VMP', 'ui': True},
+    # NovaStar's cabinet configuration tool (NCP / .rcfgx2 for MX / CX cards, used with VMP). Seen installed on the VM
+    # 2026-12-03 (never run yet): "CabinetTool V1.1.4.D32", publisher "Nova Star", per user in %APPDATA%\Nova Star\CabinetTool\,
+    # Bin\CabinetTool.exe = its window; it brings its own UCenter (Bin\Ucenter\Ucenter_win.exe, the 'ucenter' row below), a
+    # TestTool and DisplayDataCollect. What it says on the wire is not seen yet [I]: it talks through UCenter like Unico,
+    # to COEX cards (both port sets are recorded anyway). The Mac name is a guess.
+    {'id': 'cabinettool', 'name': 'CabinetTool', 'about': 'NovaStar’s cabinet configuration tool (NCP / .rcfgx2 for MX / CX cards)', 'family': 'coex',
+     'exe': ['cabinettool.exe', 'cabinettool'], 'reg': r'^Cabinet\s*Tool', 'mac': r'^Cabinet\s*Tool', 'ui': True},
+    # needsNova: a name other vendors could use too, so only when it runs from a NovaStar folder / says NovaStar (nova_program)
+    {'id': 'novatesttool', 'name': 'NovaStar TestTool', 'about': 'comes with CabinetTool (Bin\\NovaTestTool)', 'family': 'coex',
+     'exe': ['testtool.exe'], 'reg': None, 'mac': None, 'ui': None, 'needsNova': True},
+    {'id': 'displaydatacollect', 'name': 'DisplayDataCollect', 'about': 'comes with CabinetTool', 'family': 'coex',
+     'exe': ['displaydatacollect.exe'], 'reg': None, 'mac': None, 'ui': None, 'needsNova': True},
     {'id': 'xcenter', 'name': 'XCenter', 'about': 'VMP’s service', 'family': 'coex', 'exe': ['vmp_xcenter.exe', 'xcenter.exe', 'xcenter'], 'reg': None, 'mac': None},
     {'id': 'neocontroller', 'name': 'NeoController', 'about': 'the COEX controller program; VMP runs it as its offline emulator', 'family': 'coex',
      'exe': ['neocontroller.exe', 'neocontroller'], 'reg': None, 'mac': None},
-    {'id': 'unico', 'name': 'Unico', 'family': 'unico', 'exe': ['unico.exe', 'unico'], 'reg': r'^Unico\b', 'mac': r'^Unico'},
+    {'id': 'unico', 'name': 'Unico', 'family': 'unico', 'exe': ['unico.exe', 'unico'], 'reg': r'^Unico\b', 'mac': r'^Unico', 'ui': True},
     {'id': 'ucenter', 'name': 'UCenter', 'about': 'Unico’s service', 'family': 'unico', 'exe': ['ucenter_win.exe', 'ucenter.exe', 'ucenter', 'ucenter_mac'], 'reg': None, 'mac': None},
     {'id': 'userver', 'name': 'UServer', 'about': 'Unico’s device simulator', 'family': 'unico', 'exe': ['userver.exe', 'userver'], 'reg': None, 'mac': None},
 ]
 # Where they install (seen on the VM 2026-10-28; NovaLCT installs per user under %APPDATA%), searched for the executables
 INSTALL_DIRS_WIN = [r'%ProgramFiles%\Nova Star', r'%ProgramFiles(x86)%\Nova Star', r'%APPDATA%\Nova Star', r'%ProgramFiles%\UCenter',
-                    r'%ProgramFiles%\NovaStar', r'%ProgramFiles(x86)%\NovaStar']
+                    r'%ProgramFiles%\NovaStar', r'%ProgramFiles(x86)%\NovaStar', r'%APPDATA%\NovaStar', r'%LOCALAPPDATA%\Nova Star',
+                    r'%LOCALAPPDATA%\NovaStar']
 FAMILY_NAMES = {'lct': 'NovaLCT', 'unico': 'Unico', 'coex': 'VMP / COEX'}
 
 # The vendor apps' own logs (real paths found on the VM 2026-10-28, docs/VENDOR_CAPTURE.md §2). macOS paths are guesses
@@ -81,11 +98,18 @@ LOG_PLACES = [
     ('Unico', r'%ProgramData%\Unico\log'),                          # ucenter\ucenter.log, unico\logs\*, userver\<sn>\*
     ('Unico', r'%APPDATA%\Unico\logs'),
     ('NovaStar test tool', r'%APPDATA%\NovaStar\testtool\log'),
+    # CabinetTool V1.1.4 (toured 2026-12-03, docs/CABINETTOOL_TOUR.md [R]): Log\yyyy\MM\yyyyMMdd\HotTemp\_Error|_Info|_Warn.log,
+    # %LOCALAPPDATA%\NovaStar\CabinetTool-yyyy-MM-dd.N.log, its LCT layer's Bin\LctLog\Log\Log\yyyyMMdd.log; its MarsServerProvider
+    # shares NovaLCT's log folder; device search goes through Unico's UCenter (%ProgramData%\Unico\log, above).
+    ('CabinetTool', r'%APPDATA%\NovaStar\CabinetTool\Log'),
+    ('CabinetTool', r'%LOCALAPPDATA%\NovaStar'),
+    ('CabinetTool', r'%APPDATA%\Nova Star\CabinetTool\Bin\LctLog'),
+    ('NovaLCT / CabinetTool Mars', r'%APPDATA%\NovaLCT 2012\MarsServerProvider'),   # MarsServerLog.log, LCTSerivce_yy_MM_dd.txt
     ('Unico', '~/Library/Logs/Unico'), ('Unico', '~/Library/Application Support/Unico/logs'), ('Unico', '~/Library/Application Support/UCenter/log'),
     ('VMP', '~/Library/Logs/VMP'), ('VMP', '~/Library/Application Support/NovaStar/VMP/log'), ('VMP', '~/Library/Application Support/VMP_XCenter/log'),
 ]
 LOG_EXT = ('.log', '.txt', '.json', '.gz')
-LOG_DAYS, LOG_EACH, LOG_TOTAL = 3, 16 * 1024 * 1024, 64 * 1024 * 1024   # text: ~10:1 in the zip; alpha._fit keeps the report's cap
+LOG_DAYS, LOG_EACH, LOG_TOTAL = 7, 16 * 1024 * 1024, 64 * 1024 * 1024   # text: ~10:1 in the zip; alpha._fit keeps the report's cap
 # A big log's end is read this far back, then lines that keep repeating are squeezed before the LOG_EACH cut: VMP writes a
 # preview-picture error 8 times a second (each with a source-file line), so its last 4 MB held only 10 minutes and a
 # tester's calibration half an hour earlier was gone (2026-12-03). Each distinct line is kept LOG_REPEATS times a minute.
@@ -264,9 +288,259 @@ def match_apps(installed, exes, procs, conns, services=()):
         for s in services:
             if _base(s.get('path', '')).lower() in a['exe']:
                 row['installed'] = True; row['service'] = '%s (%s)' % (s['name'], s.get('state') or 'service'); row['path'] = s['path']   # the one that runs
-        row['running'] = sorted(p['pid'] for p in procs if p['name'].lower() in a['exe'])
+        row['running'] = sorted(p['pid'] for p in procs if p['name'].lower() in a['exe'] and (not a.get('needsNova') or nova_program(p) is not None))
         if row['running']: row['talksTo'], row['listens'] = _talks(conns, set(row['running']))
         if row['installed'] or row['running']: out.append(row)
+    # every other NovaStar program running here (its folder / publisher / bundle id: nova_program), one row per program
+    known = set(x for a in APPS for x in a['exe'])
+    other = collections.OrderedDict()
+    for p in procs:
+        if str(p.get('name', '')).lower() in known: continue
+        g = nova_program(p)
+        if g: other.setdefault(g['name'], {'g': g, 'pids': [], 'path': p.get('path') or ''})['pids'].append(p['pid'])
+    for name, o in other.items():
+        out.append({'id': o['g']['id'], 'name': name, 'about': 'a NovaStar program (found by its %s)' % HOW_WORDS.get(o['g']['how'], o['g']['how']),
+                    'family': '', 'installed': True, 'version': '', 'path': o['path'], 'running': sorted(o['pids']), 'service': '',
+                    'talksTo': _talks(conns, set(o['pids']))[0], 'listens': _talks(conns, set(o['pids']))[1], 'generic': True, 'ui': o['g']['ui']})
+    return out
+
+
+# ------------------------------------------------------------------ any NovaStar program, not only the ones in APPS
+# User, 2026-12-03: "we need this for all processors and programs ... be thorough"; "we need to log cabinet tool which we
+# haven't done yet". A program is NovaStar's when it runs from a folder named "Nova Star" / "NovaStar" (their installers put
+# everything there: %ProgramFiles%\Nova Star\…, %APPDATA%\Nova Star\CabinetTool\…), or its version resource's CompanyName says
+# NovaStar / 诺瓦, or (macOS) its bundle id starts com.novastar. Whole words only: never a bare "Nova" (NovaBackup, Novation).
+NOVA_WORD = re.compile(r'(?<![a-z0-9])nova[ _-]?star(?![a-z])', re.I)
+NOVA_COMPANY = re.compile(r'(?<![a-z0-9])nova[ _-]?star(?![a-z])|诺瓦', re.I)
+MAC_BUNDLE = re.compile(r'^com\.nova-?star\.', re.I)
+# Background programs never start a recording by themselves (they run all the time: UCenter, XCenter, MarsServerProvider,
+# UServer …), nor installers / updaters; they are still tagged in recordings and their logs still collected.
+SERVICE_LIKE = re.compile(r'service|server|provider|cent(?:er|re)|daemon|svc|agent|updat|crash|report|helper|watchdog|guard|setup|install|'
+                          r'unins|redist|elevat|launcher|tray', re.I)
+HOW_WORDS = {'known': 'name', 'folder': 'NovaStar folder', 'publisher': 'publisher (NovaStar)', 'bundle': 'bundle id (com.novastar…)'}
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))      # Open Nova itself: never one of NovaStar's programs
+
+
+def known_app(exe):
+    x = str(exe or '').lower()
+    for a in APPS:
+        if x in a['exe']: return a
+    return None
+
+
+def is_nova_path(path, home=None):
+    """Is this path inside a folder named "Nova Star" / "NovaStar" (a whole word; the user's own home folder name doesn't count)?"""
+    p = str(path or '').replace('\\', '/')
+    h = str(home if home is not None else os.path.expanduser('~')).replace('\\', '/').rstrip('/')
+    if h and len(h) > 3 and p.lower().startswith(h.lower() + '/'): p = p[len(h):]
+    return bool(NOVA_WORD.search(p))
+
+
+def own_process(p):
+    """Open Nova itself (this process, the one that started it, anything run from Open Nova's folder, any Python)."""
+    if p.get('pid') in (os.getpid(), getattr(os, 'getppid', lambda: -1)()): return True
+    n, path = str(p.get('name') or '').lower(), str(p.get('path') or '')
+    if re.match(r'^(py|pythonw?|python\d[\d.]*w?)(\.exe)?$', n) or re.match(r'^open ?nova', n): return True
+    try: return bool(path) and os.path.normcase(os.path.abspath(path)).startswith(os.path.normcase(ROOT) + os.sep)
+    except (ValueError, OSError): return False
+
+
+def _stem(name, path=''):
+    """A program's name for the recordings: its executable without .exe (CabinetTool, SmartLCT; on macOS the .app's executable)."""
+    n = _base(str(name or path))
+    return n[:-4] if n.lower().endswith('.exe') else n
+
+
+def is_ui(p, stem, win=IS_WIN):
+    """Does this program have a window the tester works in? Windows: a visible, unowned, titled top-level window
+    (EnumWindows; it works for elevated programs too) and not in session 0 (services); when windows can't be listed
+    (window None) the name decides. macOS: the main executable of an .app (not a helper inside it). Never service-like names."""
+    if SERVICE_LIKE.search(stem or ''): return False
+    if win:
+        if p.get('session') == 0: return False
+        w = p.get('window')
+        return True if w is None else bool(w)
+    path = str(p.get('path') or '')
+    return path.count('.app/') == 1 and '.app/Contents/MacOS/' in path
+
+
+def nova_program(p, win=IS_WIN, home=None):
+    """A process ({name, pid, path?, window?, session?, company?, bundle?}) -> {name, id, family, ui, how} when it is one of
+    NovaStar's programs, else None. how: known (APPS) / folder / publisher / bundle. ui: it may start a recording."""
+    if own_process(p): return None
+    name, path = str(p.get('name') or ''), str(p.get('path') or '')
+    how = 'folder' if is_nova_path(path, home) else 'publisher' if NOVA_COMPANY.search(str(p.get('company') or '')) else \
+        'bundle' if MAC_BUNDLE.match(str(p.get('bundle') or '')) else ''
+    a = known_app(name if win or not path else _base(path))
+    if a and not (a.get('needsNova') and not how):
+        stem, ui = _stem(name, path), a.get('ui', False)          # no 'ui': a known background program
+        return {'name': a['name'], 'id': a['id'], 'family': a['family'], 'how': 'known', 'ui': is_ui(p, stem, win) if ui is None else bool(ui)}
+    if not how: return None
+    stem = _stem(name, path)
+    return {'name': stem, 'id': 'nova:' + stem.lower(), 'family': '', 'how': how, 'ui': is_ui(p, stem, win)}
+
+
+# ---- the facts nova_program needs, read from the system (cached; read-only, no child process)
+_pinfo_lock = threading.Lock()
+_PATHS = {}          # pid -> (exe name, full path)
+_COMPANY = {}        # (path, size, mtime) -> CompanyName
+_BUNDLE = {}         # .app path -> CFBundleIdentifier
+
+
+def _pe_string(data, key):
+    """A text value from an executable's version resource (StringFileInfo: 'CompanyName', 'ProductVersion' …) or ''."""
+    k = (key + '\0').encode('utf-16-le')
+    pv = data.find(k)
+    while pv >= 6:
+        # a String entry: wLength, wValueLength (in UTF-16 units), wType = 1 (text), the key, padding to 4 bytes, the value
+        ln, vl, ty = struct.unpack_from('<HHH', data, pv - 6)
+        if ty == 1 and 6 + len(k) <= ln <= 4096 and vl <= 1024:
+            i = pv + len(k); i += (-(i - (pv - 6))) % 4
+            return data[i:i + 2 * vl].decode('utf-16-le', 'replace').split('\0')[0].strip()
+        pv = data.find(k, pv + 1)
+    return ''
+
+
+def pe_company(data):
+    """Who made a Windows executable, from its version resource: CompanyName + LegalCopyright ('' if neither). Seen on the
+    VM 2026-12-03: NovaLCT "NovaStar", Unico "novastar", VMP / TestTool "Nova" (a bare Nova: not enough by itself) with
+    "Xi'an NovaStar Tech Co.,Ltd. All Rights Reserved.", CabinetTool none at all ("Copyright © 2022": its folder finds it)."""
+    return ' | '.join(x for x in (_pe_string(data, 'CompanyName'), _pe_string(data, 'LegalCopyright')) if x)
+
+
+def exe_company(path):
+    """pe_company of a file (its first and last 8 MB when big), cached per file."""
+    try: st = os.stat(path)
+    except OSError: return ''
+    key = (os.path.normcase(path), st.st_size, int(st.st_mtime))
+    with _pinfo_lock:
+        if key in _COMPANY: return _COMPANY[key]
+    c = ''
+    try:
+        with open(path, 'rb') as f:
+            if st.st_size <= 16 * 1024 * 1024: c = pe_company(f.read())
+            else:
+                head = f.read(8 * 1024 * 1024); f.seek(st.st_size - 8 * 1024 * 1024); c = pe_company(f.read()) or pe_company(head)
+    except OSError:
+        c = ''
+    with _pinfo_lock: _COMPANY[key] = c
+    return c
+
+
+def _k32():
+    import ctypes
+    from ctypes import wintypes as W
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.OpenProcess.restype = W.HANDLE; k.OpenProcess.argtypes = [W.DWORD, W.BOOL, W.DWORD]
+    k.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, ctypes.POINTER(W.DWORD)]
+    k.ProcessIdToSessionId.argtypes = [W.DWORD, ctypes.POINTER(W.DWORD)]
+    k.CloseHandle.argtypes = [W.HANDLE]
+    return k
+
+
+def win_image_path(pid, k=None):
+    """A process's full executable path (PROCESS_QUERY_LIMITED_INFORMATION: also for elevated programs; '' for protected ones)."""
+    import ctypes
+    from ctypes import wintypes as W
+    k = k or _k32()
+    h = k.OpenProcess(0x1000, False, int(pid))
+    if not h: return ''
+    try:
+        buf = ctypes.create_unicode_buffer(1024); n = W.DWORD(1024)
+        return buf.value if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)) else ''
+    finally:
+        k.CloseHandle(h)
+
+
+def win_window_pids():
+    """The pids owning a visible, unowned top-level window on this desktop that has a title or a real size (EnumWindows; a
+    minimised window counts, a tray icon's hidden one doesn't). Untitled counts: CabinetTool's own window is a WPF one
+    with no title (seen on the VM 2026-12-03). None when it can't be told (no desktop: then names decide)."""
+    import ctypes
+    from ctypes import wintypes as W
+    u = ctypes.WinDLL('user32', use_last_error=True)
+    proc = ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
+    u.EnumWindows.argtypes = [proc, W.LPARAM]; u.IsWindowVisible.argtypes = [W.HWND]
+    u.GetWindow.argtypes = [W.HWND, W.UINT]; u.GetWindow.restype = W.HWND
+    u.GetWindowTextLengthW.argtypes = [W.HWND]; u.GetWindowThreadProcessId.argtypes = [W.HWND, ctypes.POINTER(W.DWORD)]
+    u.GetWindowRect.argtypes = [W.HWND, ctypes.POINTER(W.RECT)]
+    out, seen = set(), [0]
+
+    def cb(h, _):
+        seen[0] += 1
+        if u.IsWindowVisible(h) and not u.GetWindow(h, 4):                                      # 4 = GW_OWNER
+            r = W.RECT()
+            big = u.GetWindowRect(h, ctypes.byref(r)) and r.right - r.left >= 50 and r.bottom - r.top >= 20
+            if big or u.GetWindowTextLengthW(h) > 0:
+                pid = W.DWORD(); u.GetWindowThreadProcessId(h, ctypes.byref(pid)); out.add(int(pid.value))
+        return True
+    u.EnumWindows(proc(cb), 0)
+    return out if seen[0] else None
+
+
+def win_enrich(procs, company=True):
+    """[{name, pid}] (usbauto.win_processes) -> the same dicts with path, session and window added (in place), and, for a
+    windowed program outside a NovaStar folder, its CompanyName (read once per file). Read-only, a few ms after the first look."""
+    try:
+        k = _k32()
+        wins = win_window_pids()
+    except (OSError, AttributeError, ValueError):
+        return procs
+    import ctypes
+    from ctypes import wintypes as W
+    live = set()
+    for p in procs:
+        pid, name = int(p.get('pid') or 0), str(p.get('name') or '')
+        live.add(pid)
+        with _pinfo_lock: c = _PATHS.get(pid)
+        if not c or c[0] != name:
+            c = (name, win_image_path(pid, k) if pid > 4 else '')
+            with _pinfo_lock: _PATHS[pid] = c
+        p['path'] = c[1]
+        sid = W.DWORD()
+        p['session'] = int(sid.value) if pid and k.ProcessIdToSessionId(pid, ctypes.byref(sid)) else None
+        p['window'] = None if wins is None else pid in wins
+        if company and p['window'] and p['path'] and not is_nova_path(p['path']) and not own_process(p):
+            p['company'] = exe_company(p['path'])
+    with _pinfo_lock:
+        for pid in [x for x in _PATHS if x not in live]: del _PATHS[pid]
+    return procs
+
+
+def mac_bundle_id(app):
+    with _pinfo_lock:
+        if app in _BUNDLE: return _BUNDLE[app]
+    b = ''
+    try:
+        import plistlib
+        with open(os.path.join(app, 'Contents', 'Info.plist'), 'rb') as f: b = str(plistlib.load(f).get('CFBundleIdentifier') or '')
+    except Exception:  # noqa: BLE001 - no plist / a broken one: no bundle id
+        b = ''
+    with _pinfo_lock: _BUNDLE[app] = b
+    return b
+
+
+def mac_enrich(procs):
+    """`ps` rows (path = the full executable path on macOS) -> + bundle (the .app's CFBundleIdentifier) [I] untested on a Mac."""
+    for p in procs:
+        path = str(p.get('path') or '')
+        if '.app/' in path: p['bundle'] = mac_bundle_id(path.split('.app/')[0] + '.app')
+    return procs
+
+
+def nova_processes():
+    """Every NovaStar program running here: [{name, pid, path, nova: nova_program(...)}] (read-only)."""
+    if IS_WIN:
+        import usbauto
+        procs = win_enrich(usbauto.win_processes())
+    elif IS_MAC:
+        procs = mac_enrich(parse_ps(_run(['ps', '-axo', 'pid=,comm='], 10)))
+    else:
+        return []
+    out = []
+    for p in procs:
+        g = nova_program(p)
+        if g: out.append(dict(p, nova=g))
     return out
 
 
@@ -313,6 +587,44 @@ def _win_services():
     return out
 
 
+def nova_installed(installed):
+    """The installed-programs entries (Windows' uninstall list, per machine and per user) whose publisher is NovaStar
+    ("Nova Star", "NovaStar", 西安诺瓦…): every NovaStar program, wherever it went (CabinetTool: %APPDATA%\\Nova Star\\…)."""
+    return [e for e in installed if NOVA_COMPANY.search(str(e.get('publisher') or '')) and not e.get('bundle')]
+
+
+def nova_installed_rows(installed, rows):
+    """detect()'s rows for NovaStar programs installed here that APPS doesn't name (not running: running ones are rows already)."""
+    seen = set(str(r.get('seenAs') or '') for r in rows) | set(r['name'] for r in rows)
+    out = []
+    for e in nova_installed(installed):
+        if e['name'] in seen or any(a['reg'] and re.search(a['reg'], e['name'], re.I) for a in APPS): continue
+        seen.add(e['name'])
+        out.append({'id': 'nova:' + _safe(e['name']).lower(), 'name': e['name'], 'about': 'a NovaStar program (installed-programs list)', 'family': '',
+                    'installed': True, 'version': e.get('version') or version_from_name(e['name']), 'path': e.get('location') or '', 'running': [],
+                    'service': '', 'talksTo': [], 'listens': [], 'generic': True, 'seenAs': e['name']})
+    return out
+
+
+def _win_nova_exes(installed=None, depth=4):
+    """Every .exe in NovaStar's install folders (INSTALL_DIRS_WIN) and in the install location of every NovaStar entry of
+    the installed-programs list: [(program name, exe path)] (read-only, depth-limited)."""
+    roots = [(None, _expand(d)) for d in INSTALL_DIRS_WIN]
+    try: inst = installed if installed is not None else (_win_installed() if IS_WIN else [])
+    except OSError: inst = []
+    roots += [(e['name'], e['location']) for e in nova_installed(inst) if e.get('location')]
+    out, seen = [], set()
+    for name, d in roots:
+        if not d or '%' in d or not os.path.isdir(d): continue
+        for root, dirs, fs in os.walk(d):
+            if root[len(d):].count(os.sep) >= depth: dirs[:] = []
+            for f in fs:
+                p = os.path.join(root, f)
+                if f.lower().endswith('.exe') and os.path.normcase(p) not in seen:
+                    seen.add(os.path.normcase(p)); out.append((name or _stem(f), p))
+    return out
+
+
 def _win_exes():
     out, want = [], set(x for a in APPS for x in a['exe'] if x.endswith('.exe'))
     for d in INSTALL_DIRS_WIN:
@@ -332,7 +644,7 @@ def _mac_installed():
         try: names = os.listdir(base)
         except OSError: continue
         for n in names:
-            if not n.endswith('.app') or not re.search(r'nova|vmp|unico|ucenter|xcenter', n, re.I): continue
+            if not n.endswith('.app') or not re.search(r'nova|vmp|unico|ucenter|xcenter|cabinet', n, re.I): continue
             e = {'name': n[:-4], 'version': '', 'location': os.path.join(base, n), 'publisher': 'NovaStar', 'bundle': True}
             try:
                 with open(os.path.join(base, n, 'Contents', 'Info.plist'), 'rb') as f: pl = plistlib.load(f)
@@ -353,16 +665,21 @@ def detect(refresh=False):
     installed, exes, procs, conns, services, note = [], [], [], [], [], ''
     if IS_WIN:
         installed, services, exes = _win_installed(), _win_services(), _win_exes()
-        procs = parse_tasklist(_run(['tasklist', '/FO', 'CSV', '/NH'], 15))
+        try:
+            import usbauto
+            procs = win_enrich(usbauto.win_processes())             # with paths: other NovaStar programs are found too
+        except Exception:  # noqa: BLE001
+            procs = parse_tasklist(_run(['tasklist', '/FO', 'CSV', '/NH'], 15))
         conns = parse_netstat(_run(['netstat', '-ano'], 15))
     elif IS_MAC:
         installed = _mac_installed()
-        procs = parse_ps(_run(['ps', '-axo', 'pid=,comm='], 10))
+        procs = mac_enrich(parse_ps(_run(['ps', '-axo', 'pid=,comm='], 10)))
         conns = parse_lsof(_run(['lsof', '-nP', '-i'], 15))
     else:
         procs = parse_ps(_run(['ps', '-eo', 'pid=,comm='], 10))
         note = 'NovaStar’s apps run on Windows and macOS; on Linux only captures and the relay are useful.'
     apps = match_apps(installed, exes, procs, conns, services)
+    apps += nova_installed_rows(installed, apps)
     for a in apps:
         a['version'] = re.sub(r'^[Vv](?=\d)', '', a['version'])
         if IS_WIN and not a['version'] and a['path'].lower().endswith('.exe'): a['version'] = exe_version(a['path'])
@@ -432,30 +749,117 @@ def squeeze(t, keep=LOG_REPEATS):
     return ''.join(out), dropped
 
 
-def log_places(days=LOG_DAYS):
-    """[{app, path, files, bytes, recent, recentBytes, newest}] of the log folders that exist here (read-only)."""
-    out, cut = [], time.time() - days * 86400
-    for app, p in LOG_PLACES:
+# Besides LOG_PLACES, every NovaStar program's logs wherever they are (generic_log_places): the whole of each "Nova Star" /
+# "NovaStar" folder in these (strictly: *.log anywhere, other log-like files only in a log folder or named …log), the
+# Log / Logs folders next to (and one up from) every NovaStar program's executable, running or installed, and on macOS
+# ~/Library/{Logs, Application Support}/*NovaStar*/ and ~/Library/Containers/com.novastar.*/ [I] (no Mac seen yet).
+NOVA_DATA_ROOTS_WIN = [r'%APPDATA%', r'%LOCALAPPDATA%', r'%ProgramData%']
+NOVA_VENDOR_DIRS = ('Nova Star', 'NovaStar')
+GUESS_LOG_ROOTS = [('CabinetTool', r'%APPDATA%\CabinetTool'), ('CabinetTool', r'%LOCALAPPDATA%\CabinetTool'),   # [I] guesses
+                   ('CabinetTool', '~/Library/Logs/CabinetTool'), ('CabinetTool', '~/Library/Application Support/CabinetTool')]
+EXE_LOG_DIRS = ('Log', 'Logs', 'log', 'logs')
+
+
+def _exe_log_dirs(name, exe, how):
+    d = os.path.dirname(exe)
+    out = [(name, os.path.join(d, x), 'next to %s (%s)' % (_base(exe), how), False) for x in EXE_LOG_DIRS]
+    return out + [(name, os.path.join(os.path.dirname(d), x), 'one folder up from %s (%s)' % (_base(exe), how), False) for x in EXE_LOG_DIRS]
+
+
+def generic_log_places(win=IS_WIN, mac=IS_MAC, roots=None, home=None, exes=None):
+    """[(app, folder, found by, strict)] of every NovaStar log folder besides LOG_PLACES (folders that aren't there included:
+    log_places / report_logs skip them). exes: [(name, exe path, 'running' / 'installed')] (default: what runs and what is
+    installed here). strict: a broad folder, only clearly log-like files are taken from it (_log_files)."""
+    out = []
+    if win:
+        for base in (roots if roots is not None else NOVA_DATA_ROOTS_WIN):
+            for v in NOVA_VENDOR_DIRS:
+                out.append(('NovaStar', os.path.join(_expand(base), v), 'every NovaStar folder in %s' % base, True))
+    if mac:
+        h = home or os.path.expanduser('~')
+        for sub in ('Logs', 'Application Support'):
+            b = os.path.join(h, 'Library', sub)
+            try: names = sorted(os.listdir(b))
+            except OSError: names = []
+            out += [(n, os.path.join(b, n), '~/Library/%s, named NovaStar' % sub, True) for n in names if NOVA_WORD.search(n)]
+        b = os.path.join(h, 'Library', 'Containers')
+        try: names = sorted(os.listdir(b))
+        except OSError: names = []
+        for n in names:
+            if MAC_BUNDLE.match(n):
+                out += [(n, os.path.join(b, n, 'Data', 'Library', sub), 'the app container %s' % n, True) for sub in ('Logs', 'Application Support')]
+    if win or mac:
+        out += [(a, (os.path.join(home, p[2:]) if home and p.startswith('~/') else _expand(p)), 'a guess (not seen yet)', True)
+                for a, p in GUESS_LOG_ROOTS if p.startswith('~/') == bool(mac)]
+    if exes is None:
+        exes = []
+        try: exes += [(p['nova']['name'], p['path'], 'running') for p in nova_processes() if p.get('path')]
+        except Exception:  # noqa: BLE001 - the report must still be made
+            pass
+        if win:
+            try: exes += [(n, p, 'installed') for n, p in _win_nova_exes()]
+            except Exception:  # noqa: BLE001
+                pass
+    for name, exe, how in exes:
+        if mac and '.app/' in exe: continue                     # a bundle has no log folder inside
+        out += _exe_log_dirs(name, exe, how)
+    return out
+
+
+def _places(places=None):
+    """[(app, folder, found by, strict)] of the log folders that exist here, each once (LOG_PLACES first: their names win)."""
+    if places is None: places = [(a, p, 'a known place', False) for a, p in LOG_PLACES] + generic_log_places()
+    out, seen = [], set()
+    for pl in places:
+        app, p = pl[0], pl[1]
+        how, strict = pl[2] if len(pl) > 2 else 'a known place', bool(pl[3]) if len(pl) > 3 else False
         d = _expand(p)
         if '%' in d or not os.path.isdir(d): continue
+        try: k = os.path.normcase(os.path.realpath(d))
+        except (OSError, ValueError): k = os.path.normcase(d)
+        if k in seen: continue
+        seen.add(k); out.append((app, d, how, strict))
+    return out
+
+
+def log_places(days=LOG_DAYS, places=None):
+    """[{app, path, files, bytes, recent, recentBytes, newest, how}] of the log folders that exist here (read-only)."""
+    out, cut, taken = [], time.time() - days * 86400, set()
+    for app, d, how, strict in _places(places):
         n = b = rn = rb = 0; newest = 0
-        for f in _log_files(d):
+        for f in _log_files(d, strict):
+            k = os.path.normcase(f[0])
+            if k in taken: continue
+            taken.add(k)
             n += 1; b += f[2]; newest = max(newest, f[1])
             if f[1] >= cut: rn += 1; rb += f[2]
-        out.append({'app': app, 'path': d, 'files': n, 'bytes': b, 'recent': rn, 'recentBytes': rb,
+        out.append({'app': app, 'path': d, 'files': n, 'bytes': b, 'recent': rn, 'recentBytes': rb, 'how': how,
                     'newest': time.strftime('%Y-%m-%d %H:%M', time.localtime(newest)) if newest else ''})
     return out
 
 
-def _log_files(d):
-    """(path, mtime, size) of the log-like files under d (VMP's %APPDATA%\\VMP: only the controllers' userdata\\log)."""
+_LOGISH = re.compile(r'log$|logs$|^logs?(?![a-z0-9])|^loginfo|[^a-z]logs?(?![a-z0-9])', re.I)
+
+
+def _logish(s):
+    """A folder / file name that says log (log, Logs, exceptionLog, LogInfo, V2Log …; not logconfig, login, catalog)."""
+    s = str(s).lower()
+    return bool(_LOGISH.search(s)) and not re.search(r'conf|catalog|dialog', s)
+
+
+def _log_files(d, strict=False):
+    """(path, mtime, size) of the log-like files under d (VMP's %APPDATA%\\VMP: only the controllers' userdata\\log).
+    strict (a broad NovaStar folder): *.log / *.log.N anywhere, other LOG_EXT files only in a log folder or named …log
+    (V2Log.txt), so settings and default data files (CabinetTool's Bin\\CommonData\\*.txt) stay out."""
     vmp_root = os.path.normcase(d).endswith(os.path.normcase(os.path.join('Roaming', 'VMP')))
     for root, dirs, fs in os.walk(d):
         if root[len(d):].count(os.sep) >= 6: dirs[:] = []
         if vmp_root and os.sep + 'log' not in root[len(d):] + os.sep: continue
+        in_log = strict and any(_logish(c) for c in os.path.relpath(root, d).split(os.sep) if c not in ('.', ''))
         for f in fs:
             lf = f.lower()
             if not (lf.endswith(LOG_EXT) or re.search(r'\.log\.\d+$', lf)): continue
+            if strict and not (lf.endswith('.log') or '.log.' in lf or in_log or _logish(lf.split('.')[0])): continue
             p = os.path.join(root, f)
             try: st = os.stat(p)
             except OSError: continue
@@ -467,23 +871,25 @@ def report_logs(days=LOG_DAYS, max_each=LOG_EACH, max_total=LOG_TOTAL, places=No
     'vendor/logs/<app>/<folder>/<path>' names, each the end of the file when over max_each (whole lines, repeats
     squeezed), up to max_total in all, scrubbed; plus vendor/logs/INDEX.md (what is in, what was cut or left out).
     whole=True (the default report, no size limit): every file whole as {'file': path}; alpha.FileItem streams and scrubs it."""
-    cut, picked = time.time() - days * 86400, []
-    for app, p in (places if places is not None else LOG_PLACES):
-        d = _expand(p)
-        if '%' in d or not os.path.isdir(d): continue
-        for f, mt, n in _log_files(d):
-            if mt >= cut and n > 0: picked.append((mt, app, d, f, n))
-    picked.sort(reverse=True)
+    cut, picked, taken = time.time() - days * 86400, [], set()
+    folders = _places(places)                       # places None: LOG_PLACES + every other NovaStar log folder (generic_log_places)
+    for app, d, how, strict in folders:
+        for f, mt, n in _log_files(d, strict):
+            k = os.path.normcase(f)
+            if k in taken: continue                 # a file two places reach is taken once, under the first (a known place)
+            taken.add(k)
+            if mt >= cut and n > 0: picked.append((mt, app, d, f, n, how))
+    picked.sort(key=lambda x: x[:4], reverse=True)
     out, idx, total = [], [], 0
-    for mt, app, d, f, n in picked:
+    for mt, app, d, f, n, how in picked:
         top = os.path.normpath(d).replace('\\', '/').split('/')[-2:]          # "VMP_XCenter-log", "Unico-log" …: one folder per place
         name = 'vendor/logs/%s/%s/%s' % (_safe(app), _safe('-'.join(top)), os.path.relpath(f, d).replace('\\', '/'))
         when = time.strftime('%Y-%m-%d %H:%M', time.localtime(mt))
         if whole:
             out.append((name[:-3] if f.lower().endswith('.gz') else name, {'file': f}))
-            idx.append('| %s | %s | %d | whole%s |' % (name, when, n, ' (unpacked)' if f.lower().endswith('.gz') else '')); continue
+            idx.append('| %s | %s | %d | whole%s | %s |' % (name, when, n, ' (unpacked)' if f.lower().endswith('.gz') else '', how)); continue
         if total >= max_total:
-            idx.append('| %s | %s | %d | left out (the report’s share for logs, %d KB, is full) |' % (name, when, n, max_total >> 10)); continue
+            idx.append('| %s | %s | %d | left out (the report’s share for logs, %d KB, is full) | %s |' % (name, when, n, max_total >> 10, how)); continue
         try:
             if f.lower().endswith('.gz'):
                 with gzip.open(f, 'rb') as g: b = g.read(64 * 1024 * 1024)
@@ -504,15 +910,17 @@ def report_logs(days=LOG_DAYS, max_each=LOG_EACH, max_total=LOG_TOTAL, places=No
         t = scrub(b.decode('utf-8', 'replace')); total = max_total if full else total + len(b)
         out.append((name, t))
         m = next((_LOG_TS.match(x) for x in t[:4096].splitlines() if _LOG_TS.match(x)), None)
-        idx.append('| %s | %s | %d | %s%s%s |' % (name, when, n, 'the last %d KB' % (len(b) >> 10) if cut_ else 'whole',
-                   ', from %s' % m.group(1) if cut_ and m else '', ', %d repeated lines squeezed' % dropped if dropped else ''))
-    found = sorted(set(_expand(p) for _, p in (places if places is not None else LOG_PLACES) if os.path.isdir(_expand(p))))
+        idx.append('| %s | %s | %d | %s%s%s | %s |' % (name, when, n, 'the last %d KB' % (len(b) >> 10) if cut_ else 'whole',
+                   ', from %s' % m.group(1) if cut_ and m else '', ', %d repeated lines squeezed' % dropped if dropped else '', how))
     head = ['# NovaStar apps’ own logs', '', ('The last %d days, newest first, every file whole; passwords, tokens and licence keys hidden.' % days) if whole else
             'The last %d days, newest first, at most %d MB per file and %d MB in all (a capped report); passwords, '
             'tokens and licence keys hidden. In a big log, a line that keeps repeating is kept %d times a minute and the rest counted '
-            '("[Open Nova: the line … N more times in …]"), so the file reaches further back.' % (days, max_each >> 20, max_total >> 20, LOG_REPEATS), '', 'Folders searched: ' + (', '.join(found) or 'none found'), '',
-            '| File | Changed | Bytes | In the report |', '|---|---|---|---|']
-    return [('vendor/logs/INDEX.md', '\n'.join(head + (idx or ['| (no log changed in that time) | | | |'])) + '\n')] + out
+            '("[Open Nova: the line … N more times in …]"), so the file reaches further back.' % (days, max_each >> 20, max_total >> 20, LOG_REPEATS), '',
+            'Folders searched (that exist here; besides the known places, every NovaStar folder and the log folders next to every '
+            'NovaStar program running or installed; a broad folder gives only its log files):', '']
+    head += ['- `%s` (%s: %s)' % (d, app, how) for app, d, how, _ in folders] or ['- none found']
+    head += ['', '| File | Changed | Bytes | In the report | Found by |', '|---|---|---|---|---|']
+    return [('vendor/logs/INDEX.md', '\n'.join(head + (idx or ['| (no log changed in that time) | | | | |'])) + '\n')] + out
 
 
 # ------------------------------------------------------------------ Wireshark / dumpcap / tcpdump

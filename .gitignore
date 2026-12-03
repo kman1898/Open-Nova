@@ -92,6 +92,10 @@
 !/tools/test_starter.py
 # tests whose private parts (captures, Samples, recordings, research tools) SKIP when those aren't here (docs/TESTING.md)
 !/tools/test_alpha.py
+!/tools/test_coex_panels.py
+!/tools/test_unico_panels.py
+!/tools/test_lct_panels.py
+!/tools/panels.py
 !/tools/test_vendortap.py
 !/tools/test_wirelog.py
 !/tools/test_lct_color.py

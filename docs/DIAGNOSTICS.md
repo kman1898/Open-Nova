@@ -39,7 +39,12 @@ Nova to read it decoded next to the recording.
   body over 4 MB goes to a side file `diagnostics/<day>/bodies/<recording>_<n>_<req|resp>.bin` and the record holds
   `{n, file, sha256, text: the first 64 KB, preview: true}`; multipart uploads (NCP / file sends) are recorded whole
   too; in an imported capture a body / header set the same as the last one of the same call is `{n, same: <seq>}`), `op` (an app request to the helper starting / ending, with `what` = the app action's description), `mark` (app
-  actions such as "App: a send started", your notes, refusals of the read-only alpha).
+  actions such as "App: a send started", your notes, refusals of the read-only alpha), and in an imported capture only
+  `flow`: traffic the import doesn't decode (neither NovaStar frames, discovery nor HTTP — FTP, TLS, another binary
+  protocol, other UDP, other IP protocols) is never dropped silently; each TCP conversation / UDP pair / other IP
+  protocol between two addresses becomes one `flow` record (`proto` tcp / udp / ip<n>, `a`, `b`, `packets`, `bytes`,
+  `t` = first packet, `until` = last, `first` = its first 64 bytes as hex, `note`); its bytes stay in the original
+  capture. Packets that aren't IPv4 (IPv6, ARP …) are counted in one `mark` (source `capture`).
 - **Every record made while serving an app request carries `act`**, the id of the user action in the app behind it
   (see Actions below).
 - `t` = seconds since 1970 with microseconds, from a monotonic clock anchored to the wall clock when the helper started:
@@ -121,7 +126,8 @@ helper run's recordings, the writes table has the action of each write, and the 
 
 ## Tests
 `python -I tools/test_wirelog.py`: a real TcpLink against a stand-in processor (good / stale / status / silent replies,
-refused connection), the file on disk, `.pcap` export → import, pcapng, a frame split over packets with a retransmission;
+refused connection), the file on disk, `.pcap` export → import, pcapng, a frame split over packets with a retransmission,
+undecoded traffic (FTP, another UDP port, IPv6) as `flow` records / a non-IPv4 count, decoded traffic never as a flow;
 an H-like stand-in that echoes (broadcast, missing sending card), late replies, old recordings' junk sorted out (and the
 user's real H recordings when `../OpenNova-20261011` is there, read only), helper bugs and USB / serial links in the
 `.pcap`, the register names (JSON up to date with the doc, no malformed names, packed rows expanded, plug-in in step).
@@ -176,18 +182,48 @@ MX …). Testers read `README-ALPHA.md` (source: `docs/README-ALPHA.md`). The pi
   H chassis), or a helper bug (an exception that isn't a device answer) → `diagnostics/<day>/first-contact/<time>_<key>.json`
   with the discovery entry, the info read (read-only) and every recorded record for that address; once per key a day.
 - **Help ▸ Report a Problem…:** the tester's text + chosen parts → the helper makes `OpenNova-report-<version>-<date>-<model>.zip`
-  in Downloads (else `Nova/reports`): `REPORT.md` (version, writing locked / unlocked and the writes of the session,
-  ⚠ unknown models, system, processors found / in the project with model IDs, firmware and receiving cards, errors,
-  the last 50 helper errors with tracebacks, connection timeline), `app/` (project, browser + server logs, state,
-  per-processor read-backs incl. receiving cards with firmware), `recordings/` (this helper run), `logs/helper/`, and every
-  file under the session subfolders `first-contact/` and `vendor/` of the day folders (`alpha.SESSION_DIRS`: a tool that
-  writes session files there gets them into reports as they are; binary files go in unscrubbed). Passwords, tokens,
+  in Downloads (else `Nova/reports`). Whole, no size limit: everything of the last `alpha.REPORT_DAYS` = 7 days (3 until
+  2026-12-03, which lost a Friday for a Monday report). In it:
+  - `REPORT.md` (version, writing locked / unlocked and the writes of the session, ⚠ unknown models, system, processors
+    found / in the project with model IDs, firmware and receiving cards, **Panels on <processor>** (below), errors, the
+    last 50 helper errors with tracebacks, connection timeline);
+  - `app/` (project, browser + server logs, state, per-processor read-backs incl. receiving cards with firmware and
+    `processors/<n>-<name>/panels.json`);
+  - box *recordings*: `recordings/` (this helper run), every file under the day folders' session subfolders
+    `first-contact/`, `vendor/`, `bodies/` (`alpha.SESSION_DIRS`: a tool that writes session files there gets them into
+    reports as they are; binary files go in unscrubbed), `session/netcap-work/…` (the network recorder's working files),
+    and `other-installs/<n>-<folder>/{diagnostics,logs,logs/helper}/…`: an older Open Nova folder's recordings, app logs
+    and helper logs. Every helper notes its folder in `installs.json` in the per-user config dir (`netif.config_dir()`,
+    never inside the Open Nova folder, which may be synced; `alpha.note_install`, at start and with each report), so a
+    report from a newer build still carries the captures left in the old one (a tester updated mid-day, 2026-12-03);
+  - box *logs*: `logs/` = every file in the app's logs folder (`app/data/logs`: the start window's `console*.txt`,
+    `open_nova*.log` and their archives) and `logs/helper/` = every helper log (was: the newest 8);
+  - `vendor/`: the NovaStar apps on this computer (`apps.json`, `usbcap.json`) and **always** their own logs
+    (`vendor/logs/<app>/…`, whole, scrubbed; the tick box is gone, `include.vendorLogs` defaults to true);
+  - box *project*: `user-files/<Desktop|Documents|Downloads>/…` = NovaStar files the tester saved there
+    (`alpha.USER_FILE_EXT`: .rcfgx, .rcfgx2, .ncp, .nprj, .scr, .uprj, .cfgx, .rcvbp), up to three folders deep, byte for byte.
+  Retention (`alpha.prune`) never removes a file of the last `REPORT_DAYS`, even over `keepMB`. Passwords, tokens,
   logins, cookies are always scrubbed; *Anonymise* maps private IPv4 addresses to device-A, device-B … consistently over
   all files (also their ASCII inside hex dumps) and the home folder to `~`. Nothing is uploaded.
   After saving, the dialog shows the zip's path with **Show in folder** (`/api/hw/alpha/reveal`: Explorer selects it,
   Finder reveals it, Linux opens its folder; only a report this helper made, by name), **Copy issue text** (version, OS,
   browser, processors by model family, the error line, "Report zip attached" — addresses, serials, MACs, e-mails, paths and
   the project's names become placeholders) and a link to the GitHub issue page (only a link the tester opens).
+- **Every panel's settings, read for each report** (user, 2026-12-03: "read all panels and record them"):
+  `supGather` (`app-support.js`) asks each processor in the project, after its receiving cards (the two card-by-card walks
+  one after the other, never side by side), with the driver's `readPanels` → `/api/coex/panels`, `/api/unico/panels`,
+  `/api/hw/panels` (all on the alpha's `READ` list). One shape for every family (`tools/panels.py`): per panel cabinet id,
+  port, index, card, serial, FPGA / MCU, modules, module flash ok, and `settings` (every field, flattened); `differ` =
+  the settings (and card / firmware / modules / flash) not the same on every panel — readings such as temperature,
+  voltage, bit errors, humidity are left out of it. REPORT.md's **Panels on <processor>** puts what differs on top, then a
+  row per panel with the `panels.COLUMNS` that have a value anywhere (calibration and chroma — off in bold —, effect mode,
+  brightness, gamma, colour temperature, thermal amount, HDR peak, temperature, voltage, bit errors).
+
+  | Family | What is read (only reads) | Confirmed |
+  |---|---|---|
+  | COEX (`coexlink.panels`) | GET `device/cabinet/displayparams`, `baseinfo`, `rx`, `flags` with VMP's port list; `correctionop/screens/0/characteristic`, `…/imagequality/info`, `screen/displayparams`; the module flash check `correctionop/cabinets/flashlinkstate` | live on a tester's MX40 Pro (2026-12-03) |
+  | Unico (`unicolink.panels`) | GET `cabinet/info-v2` (no `cabinet/refresh`), `monitor/cabinet-runtime-info`, `screen/list-detail`; no flash check (a POST on Unico) | Unico's own reads, seen against NovaStar's VX2000 Pro simulator only |
+  | NovaLCT protocol (`novalink.panels`) | per card over the chains of this session's Detect (no detect / SortCommand of its own): 0x02000000 256 B (48 B + 0x02000051 when the card refuses 256), 0x02000100 256 B, ModelID, 0x06000200 NCP identity, 0x08000000 / 0x09000000 firmware, 0x02000220 capabilities → 0x0200014A bit errors / 0x14000420 power supplies, 0x0A000000 temperature / voltage; through the backup port when the primary doesn't answer; a card answering on neither side is listed dark | every read seen answered on a real H9 and VX4S-N; some byte meanings (gamut, 18-bit+, low latency, thermal in 0x02000100) from docs. Colour temperature = the R / G / B through NovaLCT's table (`novalink.LCT_CT`, the same rows as `DRV_LCT.CT`; none = set by hand, `lct.rgb` has the values) |
 - **Error caught → make a report?** (`app-alpha.js`): an unexpected error — a JS error, an unhandled promise failure (not
   "helper not running"), a helper bug (its HTTP 500 says `internal: true` with the traceback in `where`; a processor that
   didn't answer or answered with an error — LinkError, OSError, UnicoError, CoexError — is not one, `alpha.unexpected`) or
@@ -216,11 +252,16 @@ MX …). Testers read `README-ALPHA.md` (source: `docs/README-ALPHA.md`). The pi
 - Tests: `python -I -X utf8 tools/test_alpha.py` (default-deny policy, the gate end to end: every formerly "visible"
   action, the error Clear, live colour, the proxy and an unknown route refused while locked with nothing reaching the
   stand-in processor, the version.json hash refused as a token, a no-code build never writing; the action id from the
-  request to its frames and into REPORT.md; report zip contents, scrubbing, anonymising, first contact, retention, the
+  request to its frames and into REPORT.md; report zip contents (every app / helper / NovaStar log of the last 7 days
+  without a tick box, netcap-work, an older folder from installs.json but not this one or a missing one, the tester's
+  NovaStar files, installs.json only in the config dir), scrubbing, anonymising, first contact, retention, the
   alpha package and its stamped version.json, the shared code's hashes by default, the code / contact from the
   environment and SOURCE_DATE_EPOCH),
   `app/tests/app_test.html` (the app side: SHA-256, policy, greyed buttons incl. blackout / Test, refusal without a
   processor call, the action id on helper calls; error caught → one notice, none for the same error again, Make a report
   preselects it, a helper 500 offered / a processor not answering not, the issue text without addresses / serials / names),
   `python -I -X utf8 tools/test_error_report.py` (expected vs internal errors, the 500 flag, REPORT.md's "Error that prompted
-  this report" with only the 30 s / nearby actions, Show in folder per OS and the route).
+  this report" with only the 30 s / nearby actions, Show in folder per OS and the route),
+  `tools/test_coex_panels.py`, `tools/test_unico_panels.py`, `tools/test_lct_panels.py` (each family's panels read
+  against a stand-in: only the listed reads, values, what differs, REPORT.md's section; NovaLCT: the backup port, a dark
+  card, the colour temperature table equal to drv-lct.js).

@@ -955,10 +955,18 @@ def from_capture(buf):
     first 55 AA frame went to; 55 AA frames from the processor are echoes of our requests."""
     out, flows, proc, sent, alias = [], {}, {}, {}, {}
     web = _CapHttp(out)
+    other, tcp, not4 = {}, {}, [0]   # traffic not decoded above: one 'flow' record each at the end (2026-12-03: nothing dropped silently)
     seen = collections.OrderedDict()   # the same IP packet logged twice (Windows pktmon: once per edge / adapter) counts once
+
+    def tally(d, k, t, a, b, data):
+        x = d.get(k)
+        if x is None: x = d[k] = {'t0': t, 't1': t, 'a': a, 'b': b, 'packets': 0, 'bytes': 0, 'first': data[:64].hex()}
+        x['t1'] = t; x['packets'] += 1; x['bytes'] += len(data)
+        if not x['first'] and data: x['first'] = data[:64].hex()
+
     for t, lt, p in _packets(buf):
         ip = _ip_of(lt, p)
-        if not ip or len(ip) < 20: continue
+        if not ip or len(ip) < 20: not4[0] += 1; continue
         ihl = (ip[0] & 15) * 4; proto = ip[9]; src, dst = socket.inet_ntoa(ip[12:16]), socket.inet_ntoa(ip[16:20])
         tot = struct.unpack_from('!H', ip, 2)[0] or len(ip)
         l4 = ip[ihl:tot]
@@ -981,10 +989,14 @@ def from_capture(buf):
                      'proto': 'coex' if coex else {3800: 'nova', 5600: 'unico'}.get(dp if tx else sp, ''), 'cli': '%s:%s' % ((src, sp) if tx else (dst, dp))}
                 if txt: r['text'] = txt
                 out.append(r)
+            else: tally(other, ('udp', frozenset(((src, sp), (dst, dp)))), t, '%s:%d' % (src, sp), '%s:%d' % (dst, dp), data)
             continue
-        if proto != 6 or len(l4) < 20: continue
+        if proto != 6 or len(l4) < 20:
+            if proto != 6: tally(other, ('ip%d' % proto, frozenset((src, dst))), t, src, dst, bytes(l4))
+            continue
         sp, dp, seq = struct.unpack_from('!HHI', l4, 0); off = (l4[12] >> 4) * 4; data = l4[off:]
         if not data: continue
+        tally(tcp, frozenset(((src, sp), (dst, dp))), t, '%s:%d' % (src, sp), '%s:%d' % (dst, dp), data)
         key = (src, sp, dst, dp); f = flows.setdefault(key, {'next': None, 'buf': b'', 't': t})
         if f['next'] is not None:
             d = (seq - f['next']) & 0xFFFFFFFF
@@ -1022,6 +1034,16 @@ def from_capture(buf):
         f['buf'] = b[-65536:] if len(b) > 65536 else b
         web.feed(f, (src, sp), (dst, dp), data, t)
     web.finish()
+    http = {frozenset(((x['src']), (x['dst']))) for x in web.streams}
+    for ck, x in tcp.items():   # TCP that was neither NovaStar frames nor HTTP (FTP, another binary protocol, TLS …)
+        if ck not in proc and ck not in http: other[('tcp', ck)] = x
+    for (kind, _), x in sorted(other.items(), key=lambda kv: kv[1]['t0']):
+        out.append({'seq': len(out) + 1, 't': x['t0'], 'kind': 'flow', 'proto': kind, 'a': x['a'], 'b': x['b'], 'packets': x['packets'],
+                    'bytes': x['bytes'], 'until': x['t1'], 'first': x['first'],
+                    'note': 'not decoded here: the whole conversation is in the original capture (.pcapng)'})
+    if not4[0]:
+        out.append({'seq': len(out) + 1, 't': out[-1]['t'] if out else 0, 'kind': 'mark', 'source': 'capture',
+                    'text': '%d packets that are not IPv4 (IPv6, ARP …) are not decoded here; they are in the original capture (.pcapng)' % not4[0]})
     # round-trip times: a reply after the request with its serial on the same link
     pend = {}
     for r in out:

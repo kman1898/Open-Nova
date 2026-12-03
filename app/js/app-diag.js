@@ -91,6 +91,7 @@ function dgText(r) {
     r.kind === 'udp' ? (r.dir === 'tx' ? 'to ' : 'from ') + r.peer + (r.iface ? ' (' + r.iface + ')' : '') + ' ' + (r.text || r.n + ' B') : r.kind === 'err' ? (r.link === 'helper' ? 'helper bug: ' : '') + r.error + (r.req ? ' — ' + r.req : '') :
     r.kind === 'conn' ? r.event + (r.error ? ': ' + r.error : '') + (r.ms != null ? ' (' + r.ms + ' ms)' : '') : r.kind === 'op' ? r.route + ' ' + r.phase +
     (r.phase === 'end' ? (r.ok ? ' ok' : ' FAILED') + ' ' + r.ms + ' ms' + (r.error ? ' — ' + r.error : '') : r.req && r.req.host ? ' ' + r.req.host + (r.req.port ? ':' + r.req.port : '') : '') :
+    r.kind === 'flow' ? r.proto + ' ' + r.a + ' ⇄ ' + r.b + ': ' + r.packets + ' packets, ' + r.bytes + ' B — not decoded (the whole conversation is in the original .pcapng); starts ' + String(r.first || '').slice(0, 32) :
     r.kind === 'mark' ? '— ' + r.text + ' —' : r.kind === 'echo' ? 'echo: ' + (r.sum || r.hex) + (r.change ? ' (' + r.change + ')' : '') :
     r.kind === 'junk' ? r.n + ' stray bytes' + (r.note ? ' (' + r.note + ')' : '') + ': ' + r.hex.slice(0, 48) :
     r.kind === 'usb' ? 'USB ' + r.what + (r.len != null ? ' ' + (r.read ? 'read' : 'write') + ' ' + r.len + ' B' : '') + (r.status != null ? ' status ' + r.status + (r.residue ? ' residue ' + r.residue : '') : '') + (r.tag != null ? ' tag ' + r.tag : '') :

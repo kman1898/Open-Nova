@@ -32,6 +32,7 @@ Only NovaLCT-family controllers get the bridge: NovaStar's USB device and COM po
   allow() / install()      the two one-time actions (the app's buttons)
   Coordinator(env)         the logic; Env = the real world (tests pass a fake one)
   handle(path, body)       /api/hw/vendor/usb-auto, usb-auto-allow, usb-auto-install
+  flush(why)               Report a problem: what USB recorded so far saved + decoded now, the capture goes on
 """
 import os
 import sys
@@ -47,8 +48,10 @@ LCT_CONNECT_WAIT = 15.0    # s NovaLCT gets to connect through the bridge before
 REARM_RETRY = 5.0          # s between tries to open the device for the bridge when it was busy (NovaLCT just closed …)
 CAP_DETECT_EVERY = 10.0    # s between USBPcap state checks while a capture is wanted but can't run
 HAND_PAUSE = 120.0         # s the coordinator stays out after the tester started / stopped a NovaLCT relay by hand
-CAP_MINUTES, CAP_MB = 8 * 60, 1000   # one automatic capture's limits; when one ends by itself the next starts (consent stands)
-# NovaLCT itself (the 15 s rule), and every program of its family that may hold the device (vendortap.APPS, family 'lct')
+CAP_MINUTES, CAP_MB = 8 * 60, 1000   # one automatic capture's limits; when one ends by itself (a recorder mark says so) the next starts (consent stands; Windows asks again)
+CAP_PART_MB = 200                    # what it recorded is saved + decoded every this many MB as it goes (each part stays decodable)
+# NovaLCT itself (the 15 s rule), and every program that may hold the device: its family (vendortap.APPS, family 'lct') and
+# any other NovaStar program with a window (vendortap.nova_program: SmartLCT, a NovaStar test tool …; not their services)
 LCT_EXES = ('novalct.exe', 'novalct lite.exe')
 
 
@@ -61,6 +64,23 @@ def holder_exes():
     try: return tuple(x for a in _vt().APPS if a['family'] == 'lct' for x in a['exe'] if x.endswith('.exe'))
     except Exception:  # noqa: BLE001
         return LCT_EXES
+
+
+def pick(procs):
+    """[{name, pid, path?, window? …}] -> {exe (lower case): [pids]} of the programs that may hold the USB device: the
+    NovaLCT family by name, and any other NovaStar program with a window (by its folder; never Open Nova, never a service)."""
+    want, out = set(holder_exes()) | set(LCT_EXES), {}
+    try: nova = _vt().nova_program
+    except Exception:  # noqa: BLE001
+        nova = None
+    for p in procs:
+        n = str(p['name']).lower()
+        if n not in want and nova and p.get('path'):
+            g = nova(p, win=True)
+            if not (g and g['ui']): continue
+        elif n not in want: continue
+        out.setdefault(n, []).append(p['pid'])
+    return out
 
 
 def win_processes():
@@ -102,12 +122,12 @@ class Env:
     def now(self): return time.time()
 
     def processes(self):
-        """{exe name (lower case): [pids]} of the NovaLCT family only."""
-        want, out = set(holder_exes()) | set(LCT_EXES), {}
-        for p in win_processes():
-            n = str(p['name']).lower()
-            if n in want: out.setdefault(n, []).append(p['pid'])
-        return out
+        """{exe name (lower case): [pids]} of the NovaLCT family and the other NovaStar programs with a window (pick)."""
+        procs = win_processes()
+        try: _vt().win_enrich(procs, company=False)
+        except Exception:  # noqa: BLE001 - then the NovaLCT family by name only
+            pass
+        return pick(procs)
 
     def __init__(self):
         self._usb = {'present': None, 'list': []}
@@ -172,7 +192,7 @@ class Env:
 
     def cap_start(self):
         import usbcap
-        return usbcap.start(minutes=CAP_MINUTES, max_mb=CAP_MB, consent=True)
+        return usbcap.start(minutes=CAP_MINUTES, max_mb=CAP_MB, consent=True, part_mb=CAP_PART_MB)
 
     def cap_status(self):
         import usbcap
@@ -384,7 +404,10 @@ class Coordinator:
             s = self.env.cap_status()
             if s.get('running'): return self._set('released', 'capturing' if s.get('state') == 'capturing' else 'asking')
             if s.get('state') == 'refused': self.refused = True
-            res = self._cap_stop('it ended by itself (%s)' % s.get('state'))
+            limit = s.get('state') == 'stopped' and 'its limit' in str(s.get('say') or '')
+            res = self._cap_stop('it ended by itself: %s' % (s.get('say') if limit else s.get('state')))
+            if limit and self.consent and not self.refused:
+                self.env.mark('USB capture reached its limit (%d h / %d MB): a new one starts (Windows asks for permission again)' % (CAP_MINUTES // 60, CAP_MB))
             if self.refused: return self._set('released', 'refused')
             if s.get('state') == 'failed' or (res.get('state') == 'failed'):
                 self.cap_failed = s.get('say') or res.get('error') or 'failed'
@@ -506,6 +529,18 @@ def run(stop=None):
     while not (stop and stop.is_set()):
         c.tick()
         time.sleep(POLL_S)
+
+
+def flush(why='a problem report'):
+    """Report a problem while USB is recorded (the coordinator's capture or one started by hand): what is recorded so far is
+    saved and decoded now into vendor/captures (like netcap.flush for the network), and the capture goes on: no new Windows
+    prompt. Nothing running (or usbcap never loaded) -> {ok: True, flushed: False}. -> usbcap.flush's answer."""
+    uc = sys.modules.get('usbcap')
+    if uc is None: return {'ok': True, 'flushed': False}
+    r = uc.flush(why)
+    if r.get('flushed') and AUTO is not None:
+        AUTO.env.mark('saved what USB recorded so far (%s): %s' % (why, r.get('nwl') or r.get('error')))
+    return r
 
 
 def handle(p, body):

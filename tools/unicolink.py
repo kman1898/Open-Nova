@@ -26,6 +26,7 @@ Device-side protocol (REST, JSON; real units on 8088, the simulator on a free po
 """
 import base64, json, math, os, re, socket, struct, sys, time, urllib.error, urllib.request
 import wirelog   # the flight recorder (every REST call and discovery packet)
+import panels as panelkit   # what every family's "read all panels" shares (flatten, what differs)
 
 PASSWORD = base64.b64encode(b'123456').decode()
 LOAD_BASE = 655360          # pixels per port at 100 % (8-bit); Unico rounds the % up; 10-bit halves it (UNICO_UI_TOUR §6.6)
@@ -294,6 +295,47 @@ def detect(dev, refresh=True):
     return {'model': info['modelId'], 'name': info['name'], 'portsTotal': len(info['ports']), 'ports': out}
 
 
+# ------------------------------------------------------------------ every panel's settings (Report a problem)
+def panels(dev):
+    """Read-only, for Report a problem (user, 2026-12-03: "read all panels and record them"): every receiving card's
+    settings and state, in tools/panels.py's shape. GET cabinet/info-v2 (no rescan: cabinet/refresh is never sent) has, per
+    card, every correction / display / control setting (calibration on/off, effect mode, thermal, brightness, gamma, colour
+    temperature …), card, serial, firmware and modules; GET monitor/cabinet-runtime-info adds temperature, voltage, bit
+    errors and which side feeds it. Both are Unico's own reads, seen from Unico on NovaStar's VX2000 Pro simulator
+    (tools/unico/captures/s6_online calls.jsonl:27, :1516); a real processor not yet. The module-flash check is a POST on
+    Unico (ucenter/cabinet/correction/flash, never captured): left out, flashOk None. Each read on its own."""
+    info = dev.info()
+    port = {p['netportId']: p['index'] for p in info['ports']}
+    raw = {}
+    for key, path in (('info-v2', 'cabinet/info-v2'),
+                      ('runtime', 'monitor/cabinet-runtime-info?' + ('&'.join('screenGuids%%5B%%5D=%s' % s['guid'] for s in info['screens']) or 'screenGuids%5B%5D=')),
+                      ('screens', 'screen/list-detail')):
+        try: raw[key] = dev.get(path)
+        except (UnicoError, OSError, ValueError, KeyError) as e: raw[key] = {'error': '%s: %s' % (type(e).__name__, e)}
+    run = {}
+    for d in raw['runtime'] if isinstance(raw.get('runtime'), list) else []:
+        for m in d.get('monitorInfos') or []:
+            b = m.get('backupStatus') or {}
+            run[str(m.get('cabinetId'))] = {'temp': _num((m.get('temperature') or {}).get('value')), 'voltage': _num((m.get('voltage') or {}).get('value')),
+                                           'bitErrors': sum(e.get('value', 0) for e in m.get('errorBit') or []), 'side': SIDES.get(b.get('mode'), b.get('mode'))}
+    out = []
+    for c in raw['info-v2'] if isinstance(raw.get('info-v2'), list) else []:
+        b = c.get('cabinetBaseInfo') or {}; f = b.get('cabinetFileParam') or {}
+        disp, corr, ctl = c.get('cabinetDisplayParam') or {}, c.get('cabinetCorrectionParam') or {}, c.get('cabinetControlParam') or {}
+        s = panelkit.flat({k: v for k, v in corr.items() if k not in ('nicc', 'niccColorTemp', 'rxColorSpaceInfo')})   # the gamut tables: in raw
+        s.update(panelkit.flat(disp)); s.update(panelkit.flat(ctl, 'control.'))
+        br, ga = disp.get('brightness') or {}, disp.get('gamma') or {}
+        if br.get('ratioScale'): s['brightness'] = round(br.get('ratio', 0) / float(br['ratioScale']), 4)   # 0-1, as COEX
+        if ga.get('gammaValueScale'): s['gamma'] = round(ga.get('gammaValue', 0) / float(ga['gammaValueScale']), 3)
+        s.update(run.get(str(c.get('cabinetID')), {}))
+        out.append({'cabinetId': str(c.get('cabinetID')), 'port': port.get(c.get('netPortID')), 'index': c.get('cabinetIndex'),
+                    'card': f.get('cardModel') or b.get('modelName') or None, 'serial': b.get('serialNo') or None,
+                    'fpga': b.get('prgVer') or b.get('firmware') or b.get('workVer') or None, 'mcu': b.get('mcuVer') or None,
+                    'modules': len(c.get('cabinetModules') or []), 'flashOk': None, 'settings': s})
+    out.sort(key=lambda p: (p['port'] if p['port'] is not None else 1 << 20, p['index'] or 0))
+    return {'ok': True, 'panels': out, 'differ': panelkit.differ(out), 'screen': raw.get('screens'), 'raw': raw}
+
+
 # ------------------------------------------------------------------ health (docs\HEALTH_UNICO.md)
 LINK_STATES = {0: 'no link', 1: 'ok', 2: 'over capacity', 3: 'unstable', 4: 'non-standard', 5: 'non-standard, no link',
                6: 'over capacity, no link', 7: 'on backup', 8: 'no signal (backup)'}
@@ -533,6 +575,8 @@ def handle(path, body, log):
         return {'ok': True, 'dropped': _goodbye(lambda: dev.put('system/restore-factory', {'restoreFactory': [{'type': t, 'para': 0} for t in keep]}))}
     if path == '/api/unico/inputs':                      # inputs + EDID timing, read-only
         return {'ok': True, 'inputs': inputs(dev)}
+    if path == '/api/unico/panels':                      # read-only: every panel's settings and state (Report a problem)
+        return panels(dev)
     if path == '/api/unico/identify':                    # read-only card identity for the .rcfgx / NCP guard
         return {'ok': True, 'cards': identify(dev)}
     if path == '/api/unico/health':

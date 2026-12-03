@@ -273,7 +273,7 @@ i = 24
 while i < len(data):
     s, us, cap, orig = struct.unpack_from('<IIII', data, i)
     o.write(data[i:i + 16 + cap]); o.flush(); i += 16 + cap
-    time.sleep(0.01)
+    time.sleep(float(os.environ.get('STANDIN_DELAY') or 0.01))
 end = time.time() + 30                       # then wait to be stopped (never longer than 30 s)
 while time.time() < end: time.sleep(0.1)
 '''
@@ -328,8 +328,63 @@ def t_live():
         U._atexit()
 
 
+def _diag(rel): return os.path.join(os.environ['OPENNOVA_DIAG'], *rel.split('/'))
+
+
+def t_flush():
+    """Report a problem while USB records: what is recorded so far is saved + decoded now, the capture goes on into a new
+    file (no new USBPcapCMD = no new prompt), and the parts together are exactly what USBPcapCMD sent. Also: parts every
+    part_mb as it goes, and the time / size limit said (not silent)."""
+    p, _ = main_capture()
+    sp = os.path.join(TMP, 'standin_usbpcapcmd.py'); open(sp, 'w', encoding='utf-8').write(STANDIN)
+    src = os.path.join(TMP, 'src_flush.pcap'); whole = pcap(p); open(src, 'wb').write(whole)
+    cnt = os.path.join(TMP, 'launches_flush.txt'); open(cnt, 'w').close()
+    os.environ.update(OPENNOVA_USBPCAPCMD=sp, STANDIN_PCAP=src, STANDIN_COUNT=cnt, STANDIN_DELAY='0.15')
+    U._session.update(refused=0, consent=False)
+    try:
+        U._cache.update(hubs=None, novaT=0)
+        ok(U.flush() == {'ok': True, 'flushed': False}, 'flush with no capture running: nothing to do')
+        r = U.start(consent=True)
+        end = time.time() + 15
+        while time.time() < end and U.status()['packets'] < 4: time.sleep(0.05)
+        r = U.flush()
+        s = U.status()
+        ok(r['flushed'] and r.get('nwl') and os.path.isfile(_diag(r['nwl'])) and s['running'] and s['partsSaved'] == 1,
+           'flush while capturing: saved and decoded now (%s, %s records), the capture goes on' % (r.get('nwl'), r.get('total')))
+        part1 = os.path.join(os.path.dirname(_diag(r['nwl'])), os.path.basename(r['nwl'])[:-4] + '.pcap')
+        ok(len(U.from_pcap(part1)) > 0 and U.packets(open(part1, 'rb').read())[1] == 0, 'the saved part is a whole .pcap (ends on a whole packet), decodable on its own')
+        end = time.time() + 15
+        while time.time() < end and U.status()['bytes'] < len(whole): time.sleep(0.05)
+        x = U.stop()
+        lines = [l for l in open(cnt).read().split('\n') if l]
+        ok(x['ok'] and x['state'] == 'stopped' and x.get('parts') and len(lines) == 1, 'stop: the last part decoded; one USBPcapCMD the whole time (no new prompt)')
+        last = _diag(x['original']) if x.get('original') else None
+        joined = open(part1, 'rb').read() + (open(last, 'rb').read()[24:] if last else b'')
+        ok(joined == whole, 'the parts together are byte for byte what USBPcapCMD sent (%d bytes)' % len(joined))
+        # every part_mb as it goes (here: a part every 400 bytes)
+        r = U.start(consent=True)
+        with U._lock: U._C['st']['part'] = 400
+        end = time.time() + 15
+        while time.time() < end and U.status()['bytes'] < len(whole): time.sleep(0.05)
+        time.sleep(0.5)
+        n = U.status()['partsSaved']
+        x = U.stop()
+        ok(n >= 2 and x['ok'], 'a long capture is saved + decoded in parts as it goes (%d parts before the stop)' % n)
+        # the limits: said, not silent
+        os.environ['STANDIN_DELAY'] = '0.05'
+        r = U.start(consent=True, minutes=0.001)
+        end = time.time() + 10
+        while time.time() < end and U.status()['running']: time.sleep(0.05)
+        s = U.status()
+        ok(not s['running'] and 'its limit: the time' in s['say'], 'the time limit ends it with a reason: %s' % s['say'])
+        U.stop()
+    finally:
+        for k in ('OPENNOVA_USBPCAPCMD', 'STANDIN_PCAP', 'STANDIN_COUNT', 'STANDIN_DELAY'): os.environ.pop(k, None)
+        U._atexit()
+
+
 if __name__ == '__main__':
-    for t in (t_decode, t_identify, t_damaged, t_import, t_detect_parsers, t_pin, t_install_checks, t_live):
+    for t in (t_decode, t_identify, t_damaged, t_import, t_detect_parsers, t_pin, t_install_checks, t_live, t_flush):
         try: t()
         except Exception as e:  # noqa: BLE001
             import traceback; traceback.print_exc(); ok(False, '%s raised %s' % (t.__name__, e))

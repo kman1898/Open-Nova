@@ -60,7 +60,10 @@ SETTINGS_FILE = os.environ.get('OPENNOVA_ALPHA_SETTINGS') or os.path.join(NOVA, 
 LOG_DIR = os.environ.get('OPENNOVA_HELPER_LOGS') or os.path.join(HERE, 'novalink_logs')
 DEFAULTS = {'name': 'Open Nova', 'version': '0.0.0', 'build': 'dev', 'channel': 'dev', 'readOnly': True, 'unlock': None,
             'reportContact': '', 'reportUpload': '', 'repoPublic': False, 'keepDays': 14, 'keepMB': 2048}
-REPORT_DAYS = 3           # a whole report: the recordings / session files / logs of these last days
+REPORT_DAYS = 7           # a whole report: the recordings / session files / logs of these last days (3 lost Friday's for a Monday report)
+USER_FILE_EXT = ('.rcfgx', '.rcfgx2', '.ncp', '.nprj', '.scr', '.uprj', '.cfgx', '.rcvbp')   # NovaStar files a tester made / used (CabinetTool, LCT, Unico)
+USER_FILE_DIRS = ('Desktop', 'Documents', 'Downloads')
+USER_HOME = os.environ.get('OPENNOVA_USER_HOME') or os.path.expanduser('~')   # tests: a stand-in home
 CONSOLE_LOG = os.environ.get('OPENNOVA_CONSOLE_LOG') or os.path.join(NOVA, 'app', 'data', 'logs', 'console.txt')   # opennova.py's copy of its window
 READ_ONLY_TEXT = 'Writing to processors is off in this alpha — Settings ▸ Alpha ▸ Allow sending'
 SESSION_DIRS = ('first-contact', 'vendor', 'bodies')   # subfolders of a day's recording folder that a report carries whole (bodies/: big http bodies, wirelog)
@@ -160,13 +163,13 @@ def send_token(code, unlock=None):
 # Detect (NovaLCT protocol) starts with LCT's broadcast "arrange addresses" (rx 0x01000000 = 00, nothing stored) and Unico /
 # COEX detect ask the processor to refresh its cabinet list, as their own apps do on connect: listed as reads on purpose.
 READ = {'/api/hw/ping', '/api/hw/discover', '/api/hw/links', '/api/hw/serial-ports', '/api/hw/info', '/api/hw/detect',
-        '/api/hw/health', '/api/hw/color-read', '/api/hw/read-layout', '/api/hw/read-backup', '/api/hw/identify',
+        '/api/hw/health', '/api/hw/color-read', '/api/hw/read-layout', '/api/hw/read-backup', '/api/hw/identify', '/api/hw/panels',
         '/api/hw/hweb/login', '/api/hw/hweb/info', '/api/hw/hweb/forget',
         '/api/hw/simulate', '/api/hw/nprj', '/api/hw/support', '/api/hw/report', '/api/hw/report/upload', '/api/hw/report/upload-status',   # local / the tester's own report: no processor involved
         '/api/unico/discover', '/api/unico/info', '/api/unico/detect', '/api/unico/inputs', '/api/unico/identify', '/api/unico/health',
-        '/api/unico/screen-read', '/api/unico/read-layout', '/api/unico/read-backup', '/api/unico/presets', '/api/unico/schedules',
+        '/api/unico/screen-read', '/api/unico/read-layout', '/api/unico/read-backup', '/api/unico/panels', '/api/unico/presets', '/api/unico/schedules',
         '/api/coex/discover', '/api/coex/info', '/api/coex/inputs', '/api/coex/identify', '/api/coex/detect', '/api/coex/read-layout',
-        '/api/coex/read-backup', '/api/coex/health', '/api/coex/screen-read', '/api/coex/presets', '/api/coex/schedules'}
+        '/api/coex/read-backup', '/api/coex/panels', '/api/coex/health', '/api/coex/screen-read', '/api/coex/presets', '/api/coex/schedules'}
 # local modules (never a processor): the recorder, this module, receiving-card file analysis / library, Tools ▸ Vendor apps
 # (it sends nothing of Open Nova's own; its relay passes the NovaStar app's bytes on unchanged)
 READ_PREFIX = ('/api/hw/diag/', '/api/hw/alpha/', '/api/rcv/', '/api/hw/vendor/')
@@ -328,8 +331,10 @@ def prune(now=None):
                 except OSError: pass
     total, cap = sum(x[1] for x in files), int(v['keepMB']) * 1024 * 1024
     mine = ('_%d.' % os.getpid(), '_%d_' % os.getpid())   # this helper run's recordings (rotated ones too) and side files
-    for _, n, p in sorted(files):
+    keep_from = now - REPORT_DAYS * 86400   # never what a report covers (2026-12-03: an over-keepMB prune could take today's captures)
+    for mt, n, p in sorted(files):
         if total <= cap: break
+        if mt >= keep_from: continue
         if cur and os.path.abspath(p) == os.path.abspath(cur): continue
         if any(m in os.path.basename(p) for m in mine): continue   # never the session being recorded
         try: os.remove(p); total -= n; removed.append(os.path.relpath(p, D))
@@ -345,6 +350,10 @@ def prune(now=None):
 
 
 def prune_daily():
+    try: note_install()   # this folder, for reports made from a newer one
+    except Exception:  # noqa: BLE001 - housekeeping must never stop the helper
+        pass
+
     def go():
         while True:
             try: prune()
@@ -507,6 +516,7 @@ def rec_line(r):
     elif k == 'mark': x = '%s: %s' % (r.get('source'), r.get('text'))
     elif k == 'udp': x = 'discovery %s %s (%s)' % (r.get('dir'), r.get('peer'), r.get('proto'))
     elif k == 'conn': x = '%s %s%s' % (r.get('link'), r.get('event'), ': ' + str(r['error']) if r.get('error') else '')
+    elif k == 'flow': x = '%s %s <-> %s: %s packets, %s bytes (not decoded: in the .pcapng)' % (r.get('proto'), r.get('a'), r.get('b'), r.get('packets'), r.get('bytes'))
     else: x = '%s %s' % (r.get('link', ''), r.get('dir', ''))
     return '%s  %-4s  %s%s' % (_hm(r.get('t')), k, str(x)[:240], '  [action %s]' % r['act'] if r.get('act') else '')
 
@@ -596,6 +606,29 @@ def report_md(p, h):
                      ' '.join(_hex(s) for s in k.get('senders') or []) or _hex(k.get('modelId')) if k else '—', _cell(d.get('firmware')),
                      _cell('; '.join(d.get('cards') or [])), _cell(d.get('detected'))))
     else: L.append('No processors in the project.')
+    for d in devs:   # every panel's own settings, read when the report was made (tools/panels.py: COEX, Unico, NovaLCT protocol); what differs first
+        pn = d.get('panels')
+        if not pn: continue
+        L += ['', '## Panels on %s (read when the report was made)' % _cell(d.get('name')), '']
+        if pn.get('error'): L.append('Not read: %s' % _cell(pn['error'])); continue
+        rows, diff = pn.get('panels') or [], pn.get('differ') or {}
+        L.append(('**Differs between panels:** ' + '; '.join('%s: %s' % (k, ' / '.join(_cell(x) for x in v)) for k, v in sorted(diff.items()))) if diff
+                 else 'All %d panels have the same settings.' % len(rows))
+        import panels as panelkit   # the same columns for every family (COEX, Unico, NovaLCT protocol); empty ones left out
+        names = {'calibration': 'Calibration', 'chroma': 'Chroma', 'effectMode': 'Effect mode', 'brightness': 'Brightness', 'gamma': 'Gamma',
+                 'colorTemp': 'Colour temp', 'thermal': 'Thermal amount', 'hdrPeak': 'HDR peak', 'temp': 'Temp °C', 'voltage': 'Voltage', 'bitErrors': 'Bit errors'}
+        cols = [c for c, _ in panelkit.COLUMNS if any(panelkit.cell(p.get('settings') or {}, c) is not None for p in rows)]
+        onoff = lambda v: '—' if v is None else 'on' if v else '**off**'   # noqa: E731
+        L += ['', '| # | Port | Index | Card | Serial | FPGA / MCU | Modules | Module flash | ' + ' | '.join(names[c] for c in cols) + ' |',
+              '|' + '---|' * (8 + len(cols))]
+        for i, p in enumerate(rows):
+            s_ = p.get('settings') or {}
+            vals = [onoff(panelkit.cell(s_, c)) if c in ('calibration', 'chroma') else _cell(panelkit.cell(s_, c)) for c in cols]
+            L.append('| %d | %s | %s | %s | %s | %s / %s | %s | %s | ' % (
+                i + 1, _cell(p.get('port')), _cell(p.get('index')), _cell(p.get('card')), _cell(p.get('serial')), _cell(p.get('fpga')), _cell(p.get('mcu')),
+                _cell(p.get('modules')), '—' if p.get('flashOk') is None else 'ok' if p['flashOk'] else '**check failed**') + ' | '.join(vals) + ' |')
+        L.append('')
+        L.append('Every setting of every panel: `app/processors/<n>-%s/panels.json`.' % _safe(d.get('name')))
     mon = S.get('monitor') or []
     if mon:   # Monitor's errors kept until Clear, as the tester saw them (still going first)
         L += ['', '## Monitor (errors kept until Clear)', '', '| Since | Ended | Level | Processor | Where | Event | Times |', '|---|---|---|---|---|---|---|']
@@ -684,6 +717,7 @@ def _fit(files, extra, cap):
     (priority order: processor snapshots, recordings newest first, logs, session files, NovaStar apps' logs) is appended
     to files while the compressed total stays under cap bytes. -> [(name, uncompressed bytes)] left out."""
     def z(b):
+        if isinstance(b, FileItem): return b.size() // (8 if b.text else 1) + 120   # streamed later: text zips ~8:1, a capture barely
         b = b if isinstance(b, bytes) else b.encode('utf-8', 'replace')
         return len(zlib.compress(b, 6)) + 120 + len(b) // 4096   # + the zip entry's headers
     total, left = sum(z(b) for _, b in files) + 64 * 1024, []   # 64 KB: REPORT.md and the helper files added after
@@ -832,18 +866,108 @@ def _safe(t, n=40):
     return re.sub(r'[^\w.-]+', '_', str(t or '')).strip('_')[:n] or 'x'
 
 
+# ------------------------------------------------------------------ what a whole report also gathers
+def _config_dir():
+    try:
+        import netif
+        return netif.config_dir()
+    except Exception:  # noqa: BLE001 - no config dir: nothing remembered
+        return None
+
+
+def note_install():
+    """Remember this Open Nova folder in the per-user config dir (installs.json), so a report from a newer build also
+    carries an older folder's recordings and logs (2026-12-03: a tester updated mid-day and the morning's captures stayed
+    in the old folder). -> the folders known, this one first."""
+    d = _config_dir()
+    if not d: return [NOVA]
+    p = os.path.join(d, 'installs.json')
+    try:
+        with open(p, encoding='utf-8') as f: known = json.load(f)
+    except (OSError, ValueError): known = {}
+    import tempfile
+    tmp = os.path.normcase(os.path.realpath(tempfile.gettempdir())) + os.sep
+    # only a packaged alpha folder counts: never a developer's checkout (channel dev) or a test / smoke-test folder in temp
+    if not info().get('alpha') or os.path.normcase(os.path.realpath(NOVA)).startswith(tmp):
+        return [NOVA] + sorted((k for k in known if k != NOVA), key=lambda k: -known[k].get('seen', 0))
+    known[NOVA] = {'seen': time.time(), 'version': info().get('version')}
+    try:
+        os.makedirs(d, exist_ok=True)
+        with open(p + '.tmp', 'w', encoding='utf-8') as f: json.dump(known, f, indent=1)
+        os.replace(p + '.tmp', p)
+    except OSError: pass
+    return [NOVA] + sorted((k for k in known if k != NOVA), key=lambda k: -known[k].get('seen', 0))
+
+
+def _recent(base, days, skip=()):
+    """(relative path, full path) of the files under base changed in the last days (newest first)."""
+    cut, out = time.time() - days * 86400, []
+    for root, dirs, fs in os.walk(base):
+        dirs[:] = [x for x in dirs if x not in skip]
+        for f in fs:
+            fp = os.path.join(root, f)
+            try:
+                if os.path.getmtime(fp) >= cut: out.append((os.path.relpath(fp, base).replace('\\', '/'), fp))
+            except OSError: pass
+    return sorted(out, key=lambda x: -_mtime(x[1]))
+
+
+def _same_dir(a, b):
+    """This folder however it is spelled (case, a trailing separator, a case-insensitive Mac disk)."""
+    if os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b)): return True
+    try: return os.path.samefile(a, b)
+    except OSError: return False
+
+
+def other_install_files(days=REPORT_DAYS):
+    """[(name in the report, path)]: an older Open Nova folder's diagnostics, app logs and helper logs of the last days."""
+    out, i = [], 0
+    for d in note_install()[1:]:   # newest first, numbered 1, 2 … in the report (missing folders and this one not counted)
+        if not os.path.isdir(d) or _same_dir(d, NOVA): continue
+        i += 1; tag = 'other-installs/%d-%s/' % (i, _safe(os.path.basename(d.rstrip('\\/')), 40))
+        for sub, base in (('diagnostics', os.path.join(d, 'diagnostics')), ('logs', os.path.join(d, 'app', 'data', 'logs')),
+                          ('logs/helper', os.path.join(d, 'tools', 'novalink_logs'))):
+            if os.path.isdir(base): out += [(tag + sub + '/' + r, fp) for r, fp in _recent(base, days)]
+    return out
+
+
+def user_files(days=REPORT_DAYS):
+    """[(name in the report, path)]: NovaStar-format files (USER_FILE_EXT: CabinetTool / NovaLCT / Unico configs, NCP,
+    projects) the tester saved in Desktop / Documents / Downloads in the last days (three folders deep)."""
+    home, out, cut = USER_HOME, [], time.time() - days * 86400
+    for top in USER_FILE_DIRS:
+        base = os.path.join(home, top)
+        for root, dirs, fs in os.walk(base):
+            if root[len(base):].count(os.sep) >= 3: dirs[:] = []
+            dirs[:] = [x for x in dirs if not x.startswith('.') and x.lower() not in ('node_modules', 'appdata')]
+            for f in fs:
+                fp = os.path.join(root, f)
+                try:
+                    if f.lower().endswith(USER_FILE_EXT) and os.path.getmtime(fp) >= cut:
+                        out.append(('user-files/%s/%s' % (top, os.path.relpath(fp, base).replace('\\', '/')), fp))
+                except OSError: pass
+    return out
+
+
 def build_report(p, out_dir=None, helper_logs=8):
     """p = {text, include: {project, recordings, logs, processors, system}, anonymise, files: [{name, text}], summary,
     prompt?: the error that prompted it {t, now, act, acts, what, kind, path, message, stack, log}}.
     -> {ok, name, path, dir, bytes, files, unknown, os, version, build}"""
-    inc = dict({'project': True, 'recordings': True, 'logs': True, 'processors': True, 'system': True}, **(p.get('include') or {}))
+    inc = dict({'project': True, 'recordings': True, 'logs': True, 'processors': True, 'system': True, 'vendorLogs': True}, **(p.get('include') or {}))
     v, now = info(), datetime.datetime.now()
     cap = int(p.get('maxMB') or 0)   # 0: whole, no limit (always, from the app); a cap in MB only for tests
     full = not cap
+    note_install()
     if inc['recordings'] and 'netcap' in sys.modules:   # a vendor app being recorded now: what is recorded so far goes in too
         try: sys.modules['netcap'].flush()
         except Exception as e:  # noqa: BLE001 - the report is made anyway
             wirelog.mark('Network recording not saved before the report: %s: %s' % (type(e).__name__, e), source='vendor')
+    if inc['recordings'] and ('usbcap' in sys.modules or 'usbauto' in sys.modules):   # a USB capture running: saved + decoded so far, goes on
+        try:
+            import usbauto
+            usbauto.flush('a problem report')
+        except Exception as e:  # noqa: BLE001 - the report is made anyway
+            wirelog.mark('USB recording not saved before the report: %s: %s' % (type(e).__name__, e), source='vendor')
     files = [('app/' + str(f.get('name', 'x')).lstrip('/'), str(f.get('text', ''))) for f in p.get('files') or [] if f and f.get('name')]
     extra = {'snap': [], 'rec': [], 'logs': [], 'session': [], 'vendor': []}   # in the report (all of them; under a maxMB cap while they fit, in this order)
     st = wirelog.status()
@@ -867,27 +991,31 @@ def build_report(p, out_dir=None, helper_logs=8):
             ms = [m for m in (re.match(r'^console_(\d{8}_\d{6})(?:_(\d+))?\.txt$', n) for n in os.listdir(cd)) if m]
             before = [max(ms, key=lambda m: (m.group(1), int(m.group(2) or 0))).group(0)] if ms else ['console-previous.txt']
         except OSError: before = []
-        for n in [CONSOLE_LOG] + [os.path.join(cd, b) for b in before]:
-            if full:
-                if os.path.isfile(n): files.append(('logs/' + os.path.basename(n), FileItem(n, text=True)))
-                continue
+        if full:   # every log of the last days in that folder: the start window's (console*.txt) and the app's (open_nova*.log)
+            for rel, fp in (_recent(cd, REPORT_DAYS) if os.path.isdir(cd) else []):
+                if '/' not in rel: files.append(('logs/' + rel, FileItem(fp, text=True)))
+            before = []
+        for n in ([] if full else [CONSOLE_LOG] + [os.path.join(cd, b) for b in before]):
             try:
                 with open(n, 'rb') as f: b = f.read()
                 files.append(('logs/' + os.path.basename(n), b[-200000:].decode('utf-8', 'replace')))
             except OSError: pass
     if inc['logs'] and os.path.isdir(LOG_DIR):
-        for n in sorted((n for n in os.listdir(LOG_DIR) if n.endswith('.txt')), reverse=True)[:helper_logs]:
-            if full: extra['logs'].append(('logs/helper/' + n, FileItem(os.path.join(LOG_DIR, n), text=True))); continue
+        recent = {r for r, _ in _recent(LOG_DIR, REPORT_DAYS)} if full else set()
+        for n in sorted((n for n in os.listdir(LOG_DIR) if n.endswith('.txt')), reverse=True)[:None if full else helper_logs]:
+            if full:
+                if n in recent: extra['logs'].append(('logs/helper/' + n, FileItem(os.path.join(LOG_DIR, n), text=True)))
+                continue
             try:
                 with open(os.path.join(LOG_DIR, n), 'rb') as f: b = f.read()
                 extra['logs'].append(('logs/helper/' + n, b[-400000:].decode('utf-8', 'replace')))
             except OSError: pass
-    vend = []                     # NovaStar's own apps on this computer (tools/vendortap.py); their logs only when ticked (include.vendorLogs)
+    vend = []                     # NovaStar's own apps on this computer (tools/vendortap.py) and their logs (always since 2026-12-03)
     if inc['system'] or inc.get('vendorLogs'):
         try:
             import vendortap
             if inc['system']: vend = vendortap.report_md()
-            for n, b in vendortap.report_files(bool(inc.get('vendorLogs')), whole=full):
+            for n, b in vendortap.report_files(bool(inc.get('vendorLogs')), days=REPORT_DAYS, whole=full):
                 extra['vendor'].append((n, FileItem(b['file'], text=True, pre=vendortap.scrub) if isinstance(b, dict) else b))
         except Exception as e:  # noqa: BLE001 - the report is made anyway
             files.append(('vendor/ERROR.txt', 'NovaStar apps / logs not collected: %s: %s' % (type(e).__name__, e)))
@@ -922,6 +1050,14 @@ def build_report(p, out_dir=None, helper_logs=8):
         except UnicodeDecodeError: pass                                 # binary (a capture): as it is
         extra['snap' if sub == 'first-contact' else 'session'].append((name, b))
         if sub == 'first-contact': fcs.append(name)
+    if full and inc['recordings']:   # the network recorder's own working files, older Open Nova folders, the tester's NovaStar files
+        nw = os.path.join(wirelog.DIAG_DIR, 'netcap-work')
+        if os.path.isdir(nw): extra['session'] += [('session/netcap-work/' + r, FileItem(fp)) for r, fp in _recent(nw, REPORT_DAYS)]
+        try: extra['session'] += [(n, FileItem(fp)) for n, fp in other_install_files()]
+        except OSError: pass
+    if full and inc['project']:
+        try: extra['session'] += [(n, FileItem(fp, text=False)) for n, fp in user_files()]
+        except OSError: pass
     every = [x for k in ('snap', 'rec', 'logs', 'session', 'vendor') for x in extra[k]]
     if full: files += every; left = []
     else: left = _fit(files, every, cap * 1024 * 1024)

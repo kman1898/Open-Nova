@@ -2008,6 +2008,148 @@ def identify(link, chains, log, full=False, pairs=None, probe_timeout=0.5):
     return out
 
 
+# ------------------------------------------------------------------ every panel's own settings (Report a problem, read-only)
+# NovaLCT's own gamut buttons' bytes 0x02000130.. (drv-lct.js DRV_LCT.GAMUT .m): [02, 3 x 3 matrix]; FF = off ("original")
+LCT_GAMUT = {bytes.fromhex('026C330703A90301074B'): 'rec709', bytes.fromhex('02DB0A0400E113000570'): 'ntsc'}
+# NovaLCT's colour temperature table, the same rows as drv-lct.js DRV_LCT.CT (Bin\CommonData\ColorTRGBMapping.bin, deg_2):
+# 1700-9900 K in 100 K steps -> the cards' R / G / B brightness (0x02000002..4); 6500 K = 255 / 255 / 255
+LCT_CT = ((254, 90, 1), (254, 98, 3), (254, 106, 5), (254, 113, 8), (254, 120, 12), (254, 127, 16), (254, 133, 20), (254, 139, 24),
+          (254, 145, 28), (254, 151, 30), (254, 156, 38), (254, 161, 44), (254, 166, 49), (254, 170, 55), (254, 175, 60), (254, 179, 66),
+          (254, 183, 73), (254, 186, 79), (254, 190, 85), (254, 193, 91), (254, 197, 97), (254, 199, 104), (254, 202, 110), (254, 205, 116),
+          (254, 208, 122), (254, 210, 129), (254, 213, 135), (254, 215, 141), (254, 217, 147), (254, 222, 155), (254, 228, 164), (254, 231, 171),
+          (254, 229, 174), (254, 227, 177), (254, 228, 183), (254, 230, 189), (254, 231, 195), (254, 233, 200), (254, 234, 206), (254, 235, 212),
+          (254, 236, 217), (254, 237, 220), (254, 238, 223), (254, 239, 229), (254, 241, 236), (254, 242, 242), (254, 243, 248), (254, 244, 252),
+          (255, 255, 255), (247, 238, 254), (243, 234, 254), (239, 231, 254), (235, 228, 254), (231, 225, 254), (227, 222, 254), (224, 220, 254),
+          (221, 217, 254), (218, 215, 254), (215, 212, 254), (212, 210, 254), (209, 208, 254), (207, 206, 254), (204, 203, 254), (202, 201, 254),
+          (200, 200, 254), (198, 198, 254), (195, 196, 254), (194, 195, 254), (192, 193, 254), (190, 191, 254), (188, 190, 254), (186, 188, 254),
+          (184, 186, 254), (183, 185, 254), (181, 183, 254), (179, 182, 254), (178, 181, 254), (177, 180, 254), (175, 178, 254), (174, 177, 254),
+          (173, 176, 254), (171, 175, 254), (170, 174, 254))
+
+
+def lct_color_temp(rgb):
+    """Kelvin as NovaLCT's colour window (and drv-lct.js colorOf) shows the cards' R / G / B: the first table row equal to
+    it; None = not a table temperature (adjusted by hand)."""
+    t = tuple(rgb or ())
+    for i, row in enumerate(LCT_CT):
+        if row == t: return 1700 + i * 100
+    return None
+# The only reads panels() sends per card, each one seen answered on real hardware (H9 / VX4S-N recordings). Nothing else:
+# no detect / SortCommand 0x01000000, no cabinet info 0x16000000 (LCT writes 0x0100009D first), no flash check, no write.
+PANEL_READS = ((0x02000000, 256), (0x02000100, 256), (0x00000000, 2), (0x06000200, 320), (0x08000000, 256), (0x09000000, 256),
+               (0x02000220, 64), (0x0A000000, 4))   # + 0x0200014A (3, BER cards), 0x14000420 (8, dual supply); 0x02000000 (48) + 0x02000051 (1) fallback
+
+
+def _answered(e):
+    """A read the card answered with a non-zero status (it's there, it just won't give that read): not a reason to try the
+    backup port. NoCard (status 1) = nobody answered at that place."""
+    return not isinstance(e, NoCard) and str(e).startswith('processor answered status')
+
+
+def panels(link, chains, log, pairs=None, probe_timeout=0.5):
+    """Read-only, for Report a problem (user, 2026-12-03: "read all panels and record them"): every receiving card's own
+    settings, the NovaLCT-protocol family's answer to coexlink.panels / unicolink.panels (tools/panels.py shape).
+    chains = [{dst, ports: {port: count}}] from the app's last detect (as identify; nothing is detected here: a detect
+    without known chains broadcasts the SortCommand). Per card, each read on its own (one failing doesn't stop the others,
+    its error goes in raw), via the backup port when the primary doesn't answer (as identify):
+      0x02000000 256 B  +0 gamma x10 (FE / FF custom), +1 brightness, +2..4 R G B (-> K, LCT_CT), +0x15 / 0x16 module cols / rows,
+                        +0x17 / 0x19 width / height, +0x25 grey depth, +0x51 calibration switch (cal_state)
+                        (status 4 = the card won't give 256 B: 0x02000000 48 B + 0x02000051 1 B instead)
+      0x02000100 256 B  +0x30 gamut (0x02000130), +0x9C 18-bit+ (5 on), +0xD5 low latency (55 on), +0xF9 thermal (51 on / 50
+                        off), +0xFA thermal strength 0-255
+      0x00000000 2 B ModelID, 0x06000200 320 B NCP identity, 0x08000000 / 0x09000000 256 B FPGA / MCU firmware
+      0x02000220 64 B capabilities -> 0x0200014A 3 B bit errors (BER cards), 0x14000420 8 B power supplies (dual-supply cards)
+      0x0A000000 4 B temperature / humidity / voltage
+    A card that answers neither side is listed dark, without its other reads. -> {ok, panels, differ, screen, raw, ms}"""
+    import rcvfile, rcvguard, panels as panelkit
+    t0 = time.time(); out = []; raw = {}; rt = ReplyTimer(probe_timeout)
+    backup_of = {(q['ps'], q['pp']): (q['bs'], q['bp']) for q in (pairs or [])}
+    via_backup = set()
+    def rd(d, p, i, addr, ln):
+        bk = backup_of.get((d, p))
+        if bk and (d, p) in via_backup: return rt.read(link, bk[0], bk[1], i, addr, ln, timeout=probe_timeout)
+        try: return rt.read(link, d, p, i, addr, ln, timeout=probe_timeout)
+        except LinkError as e:
+            if not bk or _answered(e) or isinstance(e, LinkBusy): raise
+            b = rt.read(link, bk[0], bk[1], i, addr, ln, timeout=probe_timeout)
+            via_backup.add((d, p)); return b
+    many = len({int(c['dst']) for c in chains if c.get('ports')}) > 1
+    for c in chains:
+        dst = int(c['dst'])
+        for p, n in sorted(((int(k), int(v)) for k, v in (c.get('ports') or {}).items())):
+            for i in range(n):
+                cid = 'S%d-P%d-#%d' % (dst + 1, p + 1, i + 1); r = raw[cid] = {}; got = {}; errs = {}
+                def get(addr, ln):
+                    try: b = rd(dst, p, i, addr, ln)
+                    except LinkBusy: raise
+                    except LinkError as e: r['0x%08X/%d' % (addr, ln)] = {'error': str(e)}; errs[addr] = e; return None
+                    r['0x%08X/%d' % (addr, ln)] = b.hex(); return b
+                pan = {'cabinetId': cid, 'sender': dst + 1, 'port': ('S%d P%d' % (dst + 1, p + 1)) if many else p + 1, 'index': i + 1,
+                       'card': None, 'serial': None, 'fpga': None, 'mcu': None, 'modules': None, 'flashOk': None}
+                s = {}
+                blk = get(0x02000000, 256)
+                if blk is None and _answered(errs.get(0x02000000)):
+                    blk = get(0x02000000, 0x30)
+                    cb = get(0x02000051, 1)
+                    if blk is not None and cb is not None: got['cal'] = cb[0]
+                elif blk is not None and len(blk) > 0x51: got['cal'] = blk[0x51]
+                if blk is None:   # neither side answers (or nothing at all): the panel is dark, its other reads would only time out
+                    pan['settings'] = {'lct.dark': True}; pan['side'] = None; out.append(pan); continue
+                pan['side'] = 'backup' if (dst, p) in via_backup else 'primary'
+                g = blk[0]
+                s['gamma.r'] = 'custom' if g in (0xFE, 0xFF) else ((g & 0x3F) / 10.0 if 10 <= (g & 0x3F) <= 40 else None)
+                if len(blk) > 4:
+                    s['brightness'] = round(blk[1] / 255.0, 3); s['lct.rgb'] = [blk[2], blk[3], blk[4]]
+                    s['colorTemperature'] = lct_color_temp(s['lct.rgb'])   # K, None = R / G / B set by hand (lct.rgb)
+                bi = rcvfile.block_identity(blk)
+                if bi.get('cols') is not None and bi.get('rows') is not None: pan['modules'] = bi['cols'] * bi['rows']
+                if bi.get('w') is not None: s['lct.size'] = '%dx%d' % (bi['w'], bi['h'])
+                if bi.get('grey') is not None: s['lct.grey'] = bi['grey']
+                if 'cal' in got:
+                    st = cal_state(got['cal']); s['lct.calibration'] = st; s['correctionSwitch'] = st != 'off'
+                    if st in ('brightness', 'chroma', 'off'):
+                        s['correctionEffectSwitch.chromaSwitchEnable'] = st == 'chroma'
+                        s['correctionEffectSwitch.brightnessCorrectionSwitchEnable'] = st == 'brightness'
+                b2 = get(0x02000100, 256)
+                if b2 is not None and len(b2) > 0xFA:
+                    gm = b2[0x30:0x3A]
+                    s['lct.gamut'] = 'original' if gm[0] == 0xFF else LCT_GAMUT.get(bytes(gm)) or ('custom' if gm[0] == 0x02 else '%02X' % gm[0])
+                    s['lct.bitDepth'] = '18bit+' if b2[0x9C] == 5 else 'normal' if b2[0x9C] == 0 else '%02X' % b2[0x9C]
+                    s['lct.lowLatency'] = True if b2[0xD5] == 0x55 else False if b2[0xD5] == 0 else '%02X' % b2[0xD5]
+                    th = b2[0xF9]
+                    s['thermaCalAmount.enable'] = True if th == 0x51 else False if th == 0x50 else None
+                    s['thermaCalAmount.value'] = int(round(b2[0xFA] * 100 / 255.0))   # % as LCT shows it
+                ident = {}
+                m = get(0x00000000, 2)
+                if m is not None and len(m) >= 2: ident['modelId'] = m[0] | (m[1] << 8)
+                nb = get(0x06000200, 320)
+                if nb is not None:
+                    ni = rcvfile.ncp_block_identity(nb)
+                    if ni.get('ncp'):
+                        ident['cardName'] = ni.get('cardName')
+                        for k, kk in (('fileId', 'lct.ncpFileId'), ('cabinet', 'lct.cabinet'), ('ic', 'lct.ic')):
+                            if ni.get(k): s[kk] = ni[k]
+                pan['card'] = rcvguard.card_name(ident)
+                pan['fpga'] = _fw(get(0x08000000, 256))[0]
+                pan['mcu'] = _fw(get(0x09000000, 256))[0]
+                cap = get(0x02000220, 64)
+                if cap is not None and len(cap) > 16:
+                    s['lct.moduleFlash'] = bool(cap[2] & 0x80)
+                    if cap[2] & 0x02:   # bit errors: [0] 05 = counting, [1..2] u16 (FFFF = saturated)
+                        be = get(0x0200014A, 3)
+                        if be is not None and len(be) >= 3: s['bitErrors'] = (be[1] | (be[2] << 8)) if be[0] == 0x05 else None
+                    if cap[2] & 0x04:   # two power supplies: 1 ok, 0 failed
+                        v = get(0x14000420, 8)
+                        if v is not None and len(v) >= 2: s['lct.psu'] = [1 if v[k] == 1 else 0 if v[k] == 0 else None for k in range(2)]
+                hs = get(0x0A000000, 4)
+                if hs is not None and len(hs) >= 4:
+                    t, h, vo = _card_status(hs); s['temp'] = t; s['voltage'] = vo; s['lct.humidity'] = h
+                pan['settings'] = s; out.append(pan)
+    ms = int((time.time() - t0) * 1000)
+    log('panels: %d cards in %.1f s' % (len(out), ms / 1000.0))
+    diff = {k: v for k, v in panelkit.differ(out).items() if k != 'lct.humidity'}   # a reading, like temp (panels.READINGS)
+    return {'ok': True, 'panels': out, 'differ': diff, 'screen': {}, 'raw': raw, 'ms': ms}
+
+
 def rcv_send(link, data, name, targets, log, cabinet=0):
     """Send an .rcfgx to receiving cards as NovaLCT does (CAPTURE_MCTRL4K_SEND.md "RCFGX send"): every record of its RCCB
     script in file order, 256-byte frames with rising addresses, each record's delay honoured. targets = [{dst, port,
@@ -2572,7 +2714,12 @@ class Handler(BaseHTTPRequestHandler):
                 try: r = identify(link, body['chains'], log, bool(body.get('full')), body.get('pairs'), float(body.get('probeTimeout', 0.5)))
                 finally: link.close()
                 return self._json(200, {'ok': True, 'cards': r})
-            if self.path == '/api/hw/rcv-send':              # .rcfgx replay to receiving cards (after the app's file guard)
+            if self.path == '/api/hw/panels':                # read-only: every panel's own settings (Report a problem)
+                link = open_link(body['host'], body.get('port'))
+                try: r = panels(link, body['chains'], log, body.get('pairs'), float(body.get('probeTimeout', 0.5)))
+                finally: link.close()
+                return self._json(200, r)
+            if self.path == '/api/hw/rcv-send':             # .rcfgx replay to receiving cards (after the app's file guard)
                 import base64
                 log('# receiving-card file %s -> %s:%s, %d target(s); guard %s' % (body.get('name'), body['host'], body['port'], len(body['targets']), body.get('verdict')))
                 link = open_link(body['host'], body.get('port'), exclusive='a receiving-card file send')

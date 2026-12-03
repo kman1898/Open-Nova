@@ -22,6 +22,8 @@ device: USBPcap only reads.
                            installer pages, never silent), then detects again and says whether a restart is needed
   start(hub, addr, consent=, retry=) / status() / stop()   the live capture; for code too: idempotent, a state instead of
                            an exception, and no UAC prompt without consent (the tester's one "Allow USB recording")
+  flush(why)               Report a problem while it captures: what is recorded so far saved + decoded now, the capture
+                           goes on into a new file (no new prompt); start(part_mb=) does the same every part_mb MB
   from_pcap(path or bytes, hint) -> records   a USBPcap .pcap / .pcapng -> the NovaStar device's TG frames (wrappers as
                            'usb' notes), like wirelog.from_capture does for TCP
   import_pcap(name, bytes) the same into vendor/captures/ (original kept) — Add capture… with a USB capture
@@ -652,13 +654,15 @@ def _no(state, say, **f):
     return dict({'ok': False, 'state': state, 'error': say, 'say': say, 'running': False}, **f)
 
 
-def start(hub=None, addr=None, all_devices=False, minutes=60, max_mb=200, consent=False, retry=False):
+def start(hub=None, addr=None, all_devices=False, minutes=60, max_mb=200, consent=False, retry=False, part_mb=None):
     """Capture the root hub with the NovaStar device (detect(); or hub / addr given) into vendor/captures/<time>_usb.pcap.
     USBPcapCMD runs as the tester; it asks Windows for an elevated copy of itself (one UAC prompt) that does the capture and
     pipes it back through it to the helper. NovaLCT keeps the device the whole time; Open Nova sends nothing.
     For code too (the USB coordinator): never raises for the expected cases and never causes a UAC prompt unless
     consent=True (the tester's one "Allow USB recording" this session). After the prompt was answered No it doesn't ask
     again this session unless retry=True. Already running -> ok with the running capture (idempotent).
+    part_mb: save and decode what is recorded every part_mb MB and go on into a new file (the USB coordinator's long
+    captures: each part stays small enough to decode); minutes / max_mb: it stops by itself (a recorder mark says so).
     -> {ok, state, say, running, capture?}; state: capturing / waiting (the prompt is up) / needs-consent / unsupported /
     not-installed / reboot / no-cmd / no-device / refused / failed."""
     with _lock: run = _C['st'] is not None and _C['st']['proc'].poll() is None
@@ -689,7 +693,8 @@ def start(hub=None, addr=None, all_devices=False, minutes=60, max_mb=200, consen
         return _no('failed', 'USBPcapCMD didn’t start: %s' % e)
     st = {'proc': proc, 'header': None, 'fh': fh, 'ef': ef, 'file': path, 'errfile': errfile, 'started': time.time(), 'bytes': 0, 'hub': hp,
           'hint': (hub_number(hp), int(addr)) if addr is not None else None, 'addr': addr, 'dec': Decoder((hub_number(hp), int(addr)) if addr is not None else None),
-          'ps': PcapStream(), 'error': '', 'why': '', 'limit': (float(minutes or 60) * 60, int(max_mb or 200) << 20), 'args': args}
+          'ps': PcapStream(), 'error': '', 'why': '', 'limit': (float(minutes or 60) * 60, int(max_mb or 200) << 20), 'args': args,
+          'head': b'', 'partBytes': 0, 'parts': [], 'part': int(part_mb) << 20 if part_mb else 0}
     st['reader'] = threading.Thread(target=_reader, args=(st,), daemon=True)
     with _lock: _C['st'] = st
     st['reader'].start()
@@ -718,17 +723,25 @@ def _reader(st):
         while True:
             b = rd(65536)
             if not b: break
-            st['fh'].write(b); st['fh'].flush()
-            with _lock:
-                st['bytes'] += len(b)
+            old = None
+            with _lock:                                    # one writer at a time: flush() swaps the file under this lock
+                st['fh'].write(b); st['fh'].flush()
+                st['bytes'] += len(b); st['partBytes'] += len(b)
+                if len(st['head']) < 24: st['head'] += b[:24 - len(st['head'])]
                 if st['header'] is None and st['bytes'] >= 24:   # the elevated copy is capturing: how long the start took
                     st['header'] = time.time()
                     wirelog.mark('USB capture running %.1f s after start (Windows’ prompt included)' % (st['header'] - st['started']), source='vendor')
                 try:
                     for t, pk, orig in st['ps'].feed(b): st['dec'].packet(t, pk, orig)
                 except ValueError as e: st['error'] = 'not a capture: %s' % e
-            if time.time() - st['started'] > st['limit'][0] or st['bytes'] > st['limit'][1]:
-                st['why'] = 'stopped by itself after %d min / %d MB' % (st['limit'][0] // 60, st['limit'][1] >> 20)
+                if st['part'] and st['partBytes'] > st['part']: old = _cut_part(st)
+            if old: threading.Thread(target=_decode_part, args=(st, old, 'a part of %d MB' % (st['part'] >> 20)), daemon=True).start()
+            over_t, over_b = time.time() - st['started'] > st['limit'][0], st['bytes'] > st['limit'][1]
+            if (over_t or over_b) and not st.get('limited'):
+                st['limited'] = True
+                st['why'] = 'stopped by itself after %d min / %d MB (its limit: %s)' % (st['limit'][0] // 60, st['limit'][1] >> 20,
+                                                                                    'the time' if over_t else 'the size')
+                wirelog.mark('USB capture: %s; recorded: %s (decoded at its stop)' % (st['why'], _vt()._rel(st['file'])), source='vendor')
                 p.terminate()
     except (OSError, ValueError) as e:
         st['error'] = str(e)
@@ -762,13 +775,64 @@ def status():
         nova = any(v[:2] == (NOVA_VID, NOVA_PID) for v in dec.devs.values())
     return {'running': run, 'state': state, 'say': say, 'file': _vt()._rel(st['file']), 'bytes': st['bytes'], 'seconds': round(time.time() - st['started']),
             'hub': st['hub'], 'addr': st['addr'], 'packets': dec.stats['packets'], 'frames': frames, 'novaSeen': nova, 'last': last, 'error': st.get('error', ''),
-            'startSeconds': round(st['header'] - st['started'], 2) if st['header'] else None, 'refusedThisSession': _session['refused']}
+            'startSeconds': round(st['header'] - st['started'], 2) if st['header'] else None, 'refusedThisSession': _session['refused'],
+            'partsSaved': len(st.get('parts') or [])}
 
 
 def _finish_files(st):
     for k in ('fh', 'ef'):
         try: st[k].close()
         except (OSError, KeyError, AttributeError): pass
+
+
+def _part_path():
+    d = _vt().vendor_dir('captures')
+    stem = time.strftime('%H%M%S') + '_usb'
+    base, k = stem, 1
+    while any(os.path.exists(os.path.join(d, base + x)) for x in ('.pcap', '.nwl')):
+        k += 1; base = '%s-%d' % (stem, k)
+    return os.path.join(d, base + '.pcap')
+
+
+def _cut_part(st):
+    """Under _lock: the file so far ends at the last whole packet and is closed; what came after it (a packet not whole
+    yet) starts the next file, with the same .pcap header. -> the closed file's path, or None (nothing to cut)."""
+    if st.get('stopping') or st['ps'].e is None or len(st['head']) < 24 or st['partBytes'] <= 24 + len(st['ps'].buf): return None
+    rest = st['ps'].buf                                  # the bytes of a packet still coming: they belong to the next part
+    fh = st['fh']
+    fh.flush()
+    fh.truncate(fh.tell() - len(rest)); fh.close()
+    old, new = st['file'], _part_path()
+    nf = open(new, 'wb'); nf.write(st['head'] + rest); nf.flush()
+    st['fh'], st['file'], st['partBytes'] = nf, new, 24 + len(rest)
+    st['parts'].append(old)
+    return old
+
+
+def _decode_part(st, path, why):
+    """A cut part -> its .nwl next to it (as stop() does for the last one). -> import_pcap's answer."""
+    try:
+        with open(path, 'rb') as f: data = f.read()
+        r = import_pcap(os.path.basename(path), data, keep_original=False, original_path=path, hint=st['hint'])
+    except (OSError, ValueError) as e:
+        r = {'ok': False, 'error': 'the part couldn’t be read: %s' % e}
+    wirelog.mark('USB capture: saved what was recorded so far (%s): %s -> %s, the capture goes on into %s' % (
+        why, _vt()._rel(path), r.get('nwl') or r.get('error'), _vt()._rel(st['file'])), source='vendor')
+    return r
+
+
+def flush(why='a problem report'):
+    """Report a problem while a USB capture runs (the USB coordinator's or one started by hand): what is recorded so far is
+    saved and decoded now (vendor/captures/<time>_usb.pcap + .nwl, like a stop), and the capture goes on into a new file
+    (USBPcapCMD isn't touched: no new Windows prompt). -> {ok, flushed, nwl?, total?, seconds}"""
+    t0 = time.time()
+    with _lock:
+        st = _C['st']
+        if not st or st['proc'].poll() is not None or st.get('stopping'): return {'ok': True, 'flushed': False}
+        old = _cut_part(st)
+    if not old: return {'ok': True, 'flushed': False, 'why': 'nothing recorded yet'}
+    r = _decode_part(st, old, why)
+    return {'ok': True, 'flushed': True, 'nwl': r.get('nwl'), 'total': r.get('total'), 'error': r.get('error'), 'seconds': round(time.time() - t0, 1)}
 
 
 def stop():
@@ -790,13 +854,18 @@ def stop():
     path = st['file']
     if st['bytes'] < 24:
         return _no(s['state'] if s['state'] in ('refused', 'failed') else 'empty', s['say'] if s['state'] in ('refused', 'failed') else 'Nothing was captured (Windows’ prompt not answered?).', capture=s)
+    if st['parts'] and st['partBytes'] <= 24:              # nothing since the last part was saved: that file is just a header
+        try: os.remove(path)
+        except OSError: pass
+        wirelog.mark('USB capture stopped: everything was in the parts saved before (%d)' % len(st['parts']), source='vendor')
+        return {'ok': True, 'state': 'stopped', 'running': False, 'total': 0, 'parts': [_vt()._rel(p) for p in st['parts']], 'capture': s}
     with open(path, 'rb') as f: data = f.read()
     try:
         r = import_pcap(os.path.basename(path), data, keep_original=False, original_path=path, hint=st['hint'])
     except ValueError as e:
         return _no('failed', 'the capture couldn’t be read: %s' % e, file=_vt()._rel(path))
-    wirelog.mark('USB capture stopped: %s (%d bytes)' % (_vt()._rel(path), len(data)), source='vendor')
-    return dict(r, state='stopped', running=False, capture=s)
+    wirelog.mark('USB capture stopped: %s (%d bytes%s)' % (_vt()._rel(path), len(data), ', the last of %d parts' % (len(st['parts']) + 1) if st['parts'] else ''), source='vendor')
+    return dict(r, state='stopped', running=False, capture=s, parts=[_vt()._rel(p) for p in st['parts']])
 
 
 def _atexit():
@@ -830,6 +899,7 @@ def handle(p, body):
                                      consent=bool(body.get('consent')), retry=bool(body.get('retry')))
     if p == 'usb-status': return {'ok': True, 'capture': status()}
     if p == 'usb-stop': return stop()
+    if p == 'usb-flush': return flush('asked for in the app')
     return {'ok': False, 'error': 'unknown: ' + p}
 
 

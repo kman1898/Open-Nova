@@ -22,16 +22,33 @@ import zipfile
 TMP = tempfile.mkdtemp(prefix='opennova_alpha_test_')
 CODE = 'test-only-code-7'           # a code for this test only (the real one is typed at package time, never stored)
 for k, v in {'OPENNOVA_DIAG': 'diag', 'OPENNOVA_VERSION_FILE': 'version.json', 'OPENNOVA_ALPHA_SETTINGS': 'alpha-settings.json',
-             'OPENNOVA_REPORT_DIR': 'reports', 'OPENNOVA_HELPER_LOGS': 'logs'}.items():
+             'OPENNOVA_REPORT_DIR': 'reports', 'OPENNOVA_HELPER_LOGS': 'logs', 'OPENNOVA_CONFIG_DIR': 'config', 'OPENNOVA_USER_HOME': 'home',
+             'OPENNOVA_CONSOLE_LOG': os.path.join('applogs', 'console.txt')}.items():   # installs.json, Desktop files, the app's logs: temporary too
     os.environ[k] = os.path.join(TMP, v)
 os.environ.pop('OPENNOVA_ALPHA', None)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import alpha      # noqa: E402
 import wirelog    # noqa: E402
+import vendortap  # noqa: E402
+
+# the NovaStar apps' logs: a stand-in log instead of this computer's real ones (vendortap.report_files itself left as it is:
+# apps.json / usbcap.json still come from it); every call noted, to see that a report asks for the logs without a tick box
+VLOG = os.path.join(TMP, 'vendor-logs', 'LCT.log'); os.makedirs(os.path.dirname(VLOG))
+with open(VLOG, 'w', encoding='utf-8') as f: f.write('2026-12-03 10:00:00 LCT connected, password=vendor-log-pw\n')
+_real_report_files, VCALLS = vendortap.report_files, []
+
+
+def _report_files(include_logs=False, days=vendortap.LOG_DAYS, whole=False):
+    VCALLS.append({'logs': include_logs, 'days': days, 'whole': whole})
+    log = {'file': VLOG} if whole else vendortap.scrub(open(VLOG, encoding='utf-8').read())   # as report_logs: a file whole, or text (a capped report)
+    return _real_report_files(False, days, whole) + ([('vendor/logs/NovaLCT/Config-LogInfo/LCT.log', log)] if include_logs else [])
+
+
+vendortap.report_files = _report_files
 
 UNLOCK = alpha.make_unlock(CODE)
-VER = {'name': 'Open Nova', 'version': '0.1.0-alpha.9', 'build': '20261028-test', 'channel': 'alpha', 'readOnly': True, 'unlock': UNLOCK,
+VER = {'name': 'Open Nova', 'version': '9.9.9-alpha.0', 'build': '20261028-test', 'channel': 'alpha', 'readOnly': True, 'unlock': UNLOCK,
        'reportContact': 'reports@example.invalid', 'keepDays': 14, 'keepMB': 2048}
 
 
@@ -99,9 +116,9 @@ def get(path):
 
 # ------------------------------------------------------------------ version + state
 st = post('/api/hw/alpha/state', {})
-ok(st.get('ok') and st['alpha'] and st['readOnly'] and st['version'] == '0.1.0-alpha.9' and st['unlock'] == UNLOCK and not st['consented'],
+ok(st.get('ok') and st['alpha'] and st['readOnly'] and st['version'] == '9.9.9-alpha.0' and st['unlock'] == UNLOCK and not st['consented'],
    'state: alpha, read-only, version from version.json, the unlock hash (not a code), no consent yet')
-ok(st['line'] == 'Open Nova 0.1.0-alpha.9 (build 20261028-test, alpha)', 'version line: %s' % st['line'])
+ok(st['line'] == 'Open Nova 9.9.9-alpha.0 (build 20261028-test, alpha)', 'version line: %s' % st['line'])
 ok('/api/hw/detect' in st['policy']['read'] and st['policy']['readOps'] == ['note', 'sleep', 'r', 'stash'] and st['policy']['readWhen']['/api/hw/calib'] == ['op', ['read']]
    and '/api/hw/ber-clear' not in st['policy']['read'] and 'displayAddrs' not in st['policy'], 'the policy goes to the app (one source), no "visible" tier')
 TOKEN = alpha.send_token(CODE, UNLOCK)
@@ -201,9 +218,9 @@ en = post('/api/hw/diag/enable', {'on': False})
 ok(en.get('refused') and wirelog.status()['enabled'], 'the alpha recorder can\'t be switched off')
 cur = wirelog.status()['file']
 with open(cur, encoding='utf-8') as f: first = json.loads(f.readline())
-ok(first['kind'] == 'mark' and first['source'] == 'header' and 'Open Nova 0.1.0-alpha.9' in first['text'], 'every recording starts with the version (%s)' % first['text'][:60])
+ok(first['kind'] == 'mark' and first['source'] == 'header' and 'Open Nova 9.9.9-alpha.0' in first['text'], 'every recording starts with the version (%s)' % first['text'][:60])
 lp = novalink.logfile()
-with open(lp, encoding='utf-8') as f: ok(f.readline().startswith('# Open Nova 0.1.0-alpha.9') and os.path.dirname(lp) == os.environ['OPENNOVA_HELPER_LOGS'], 'the helper log starts with the version')
+with open(lp, encoding='utf-8') as f: ok(f.readline().startswith('# Open Nova 9.9.9-alpha.0') and os.path.dirname(lp) == os.environ['OPENNOVA_HELPER_LOGS'], 'the helper log starts with the version')
 
 # ------------------------------------------------------------------ first contact
 wirelog.udp('rx', ('192.168.0.11', 3800), b'rpProMI:UNKNOWN-BOX', 'nova')
@@ -241,7 +258,7 @@ payload = {'text': 'Sent the layout to the H2 and port 3 went dark', 'anonymise'
                        'errors': [{'t': 'now', 'action': 'client_error', 'text': 'x is undefined'}],
                        'failedCalls': [{'t': 'now', 'path': '/api/hw/detect', 'ms': 3000, 'error': 'timed out'}]}}
 rep = post('/api/hw/report', payload)
-ok(rep.get('ok') and rep['name'].startswith('OpenNova-report-0.1.0-alpha.9-') and rep['name'].endswith('-H2.zip') and os.path.dirname(rep['path']) == os.environ['OPENNOVA_REPORT_DIR'],
+ok(rep.get('ok') and rep['name'].startswith('OpenNova-report-9.9.9-alpha.0-') and rep['name'].endswith('-H2.zip') and os.path.dirname(rep['path']) == os.environ['OPENNOVA_REPORT_DIR'],
    'report saved: %s' % rep.get('name'))
 z = zipfile.ZipFile(rep['path']); names = z.namelist(); top = names[0].split('/')[0] + '/'
 T = {n[len(top):]: z.read(n) for n in names}
@@ -254,7 +271,7 @@ ok(any(n.endswith('/vendor/novalct-session.txt') for n in T) and any(n.endswith(
    'session subfolders go in whole: vendor/ (text + binary) and first-contact/')
 pc = [v for n, v in T.items() if n.endswith('capture.pcap')][0]
 ok(pc == b'\xd4\xc3\xb2\xa1' + bytes(range(256)), 'a binary session file goes in byte for byte')
-for frag in ['0.1.0-alpha.9', 'build 20261028-test', 'locked (read-only)', 'Sent the layout to the H2', 'UNKNOWN MODELS', '0x1234', '**NO**', 'File "',
+for frag in ['9.9.9-alpha.0', 'build 20261028-test', 'locked (read-only)', 'Sent the layout to the H2', 'UNKNOWN MODELS', '0x1234', '**NO**', 'File "',
              'REFUSED (read-only)', 'REFUSED (read-only, in the app)', '| tst-1 | write |', '## Actions', '| tst-1 | Send to the stand-in |', '[action tst-1]',
              'unlocked; ', 'Helper errors (last', 'binascii', 'Connection timeline', 'discovery reply from device-A',
              'A8s Plus', 'web V1.5', '0x7B4A', 'x is undefined', 'timed out', 'Tess Tester', 'Files in this report', '(binary, not scrubbed']:
@@ -305,8 +322,9 @@ ok(r4.get('ok') and r4.get('helperDown') and 'The hardware helper was not runnin
 ok(not rep.get('helperDown') and 'was not running' not in md, 'a report made by the helper doesn\'t say that')
 
 # the size cap: the essentials always; then the newest files while the .zip stays under maxMB; REPORT.md names the rest
-alpha.CONSOLE_LOG = os.path.join(TMP, 'console.txt')
-with open(alpha.CONSOLE_LOG, 'w', encoding='utf-8') as f: f.write('Open Nova 0.1.0-alpha.9\nPort 8765 is used by another program: the app uses 8766 instead.\n')
+ok(os.path.dirname(alpha.CONSOLE_LOG) == os.path.join(TMP, 'applogs'), 'the app logs folder is a temporary one (OPENNOVA_CONSOLE_LOG)')
+os.makedirs(os.path.dirname(alpha.CONSOLE_LOG), exist_ok=True)
+with open(alpha.CONSOLE_LOG, 'w', encoding='utf-8') as f: f.write('Open Nova 9.9.9-alpha.0\nPort 8765 is used by another program: the app uses 8766 instead.\n')
 big_old, big_new = os.path.join(vend, 'old-capture.bin'), os.path.join(vend, 'new-capture.bin')
 for pth, age in ((big_old, 600), (big_new, 0)):
     with open(pth, 'wb') as f: f.write(os.urandom(700 * 1024))      # doesn't compress
@@ -338,6 +356,76 @@ ok(rep6.get('whole') and bt.count('\n') == 300002 and '"seq":299999' in bt and n
 ok('tail-secret' not in bt and '10.11.12.77' not in bt and '192.168.0.11' not in bt and 'device-A' in bt, 'streamed text scrubbed and anonymised (the same names as the rest, new addresses named too)')
 ok(bc == open(bigcap, 'rb').read(), 'a 17 MB capture goes in byte for byte (was "TOO-BIG" before)')
 for pth in (bigtxt, bigcap): os.remove(pth)
+
+# whole: everything of the last REPORT_DAYS days — every app log, every helper log, the NovaStar apps' logs (no tick box),
+# the network recorder's working files, older Open Nova folders (installs.json), the tester's NovaStar files
+NOW, OLD = time.time(), time.time() - (alpha.REPORT_DAYS + 1) * 86400
+
+
+def mk(p, data=b'x\n', mt=None):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'wb') as f: f.write(data)
+    if mt: os.utime(p, (mt, mt))
+    return p
+
+
+AL = os.path.dirname(alpha.CONSOLE_LOG)
+APPLOGS = ['console.txt', 'console_20261202_101010.txt', 'open_nova.log', 'open_nova_20261202_101010.log']
+for i, n in enumerate(APPLOGS): mk(os.path.join(AL, n), ('%s line\n' % n).encode(), NOW - i * 86400)
+mk(os.path.join(AL, 'open_nova_20200101_000000.log'), b'old\n', OLD)
+mk(os.path.join(AL, 'sub', 'nested.log'))
+HL = [mk(os.path.join(alpha.LOG_DIR, 'h%02d.txt' % i), b'helper log\n', NOW - i * 0.5 * 86400) for i in range(12)]   # 12 of the last 6 days (the cap was 8)
+mk(os.path.join(alpha.LOG_DIR, 'h99-old.txt'), b'old\n', OLD)
+NCW = b'\x0a\x0d\x0d\x0a' + bytes(range(256))
+mk(os.path.join(wirelog.DIAG_DIR, 'netcap-work', 'w1', 'part-0001.pcapng'), NCW)
+OI, TODAY = os.path.join(TMP, 'Open Nova 0.1.0-alpha.8'), time.strftime('%Y-%m-%d')
+mk(os.path.join(OI, 'diagnostics', TODAY, 'x.nwl'), b'{"kind":"mark","text":"the old folder"}\n')
+mk(os.path.join(OI, 'app', 'data', 'logs', 'open_nova.log'), b'old folder app log\n')
+mk(os.path.join(OI, 'tools', 'novalink_logs', time.strftime('%Y%m%d') + '.txt'), b'old folder helper log\n')
+mk(os.path.join(OI, 'diagnostics', '2020-01-01', 'old.nwl'), b'{}\n', OLD)
+CFG = os.environ['OPENNOVA_CONFIG_DIR']
+mk(os.path.join(CFG, 'installs.json'), json.dumps({OI: {'seen': NOW - 3600}, os.path.join(TMP, 'gone-folder'): {'seen': NOW - 60},
+                                                   alpha.NOVA: {'seen': NOW - 10}, alpha.NOVA.upper() + os.sep: {'seen': NOW - 5}}).encode())
+H = alpha.USER_HOME
+RC = bytes(range(256)) * 4 + b'\r\n\x00password=not-text'
+mk(os.path.join(H, 'Desktop', 'show.rcfgx'), RC)
+mk(os.path.join(H, 'Documents', 'a', 'b', 'c.ncp'), b'NCP\x00\xff' + bytes(100))
+mk(os.path.join(H, 'Documents', 'a', 'b', 'c', 'd', 'too-deep.ncp'), b'deep')
+mk(os.path.join(H, 'Downloads', 'notes.txt'), b'not a NovaStar file\n')
+mk(os.path.join(H, 'Downloads', 'old.ncp'), b'old', OLD)
+ok(H == os.path.join(TMP, 'home') and alpha._config_dir() == CFG, 'the home folder and the config dir are temporary ones here')
+VCALLS.clear()
+r7 = alpha.build_report(dict(payload, anonymise=False))   # include: no vendorLogs key (the app's tick box is gone)
+z7 = zipfile.ZipFile(r7['path']); T7 = {n.split('/', 1)[1]: n for n in z7.namelist()}
+ok(r7.get('whole') and all('logs/' + n in T7 for n in APPLOGS) and 'logs/open_nova_20200101_000000.log' not in T7 and not any(k.endswith('nested.log') for k in T7)
+   and z7.read(T7['logs/open_nova_20261202_101010.log']) == b'open_nova_20261202_101010.log line\n',
+   'every app log of the last %d days (console*.txt, open_nova*.log), not an older one: %s' % (alpha.REPORT_DAYS, sorted(k for k in T7 if k.startswith('logs/') and '/' not in k[5:])))
+hl7 = sorted(k[len('logs/helper/'):] for k in T7 if k.startswith('logs/helper/'))
+ok(all('h%02d.txt' % i in hl7 for i in range(12)) and 'h99-old.txt' not in hl7, 'every helper log of the last days, not just 8 (%d in)' % len(hl7))
+ok(VCALLS and all(c['logs'] and c['days'] == alpha.REPORT_DAYS and c['whole'] for c in VCALLS) and 'vendor/logs/NovaLCT/Config-LogInfo/LCT.log' in T7
+   and 'vendor-log-pw' not in z7.read(T7['vendor/logs/NovaLCT/Config-LogInfo/LCT.log']).decode('utf-8'),
+   'the NovaStar apps\' logs always go in (no include.vendorLogs), whole, the last %d days, scrubbed: %s' % (alpha.REPORT_DAYS, VCALLS))
+ok('session/netcap-work/w1/part-0001.pcapng' in T7 and z7.read(T7['session/netcap-work/w1/part-0001.pcapng']) == NCW,'the network recorder\'s working files: session/netcap-work/…, byte for byte')
+oi7 = sorted(k for k in T7 if k.startswith('other-installs/'))
+pre = 'other-installs/1-Open_Nova_0.1.0-alpha.8/'
+ok(oi7 == sorted([pre + 'diagnostics/%s/x.nwl' % TODAY, pre + 'logs/open_nova.log', pre + 'logs/helper/%s.txt' % time.strftime('%Y%m%d')]),
+   'an older Open Nova folder (installs.json): its recordings, app and helper logs of the last days; not this folder again, not a missing one: %s' % oi7)
+uf7 = sorted(k for k in T7 if k.startswith('user-files/'))
+ok(uf7 == ['user-files/Desktop/show.rcfgx', 'user-files/Documents/a/b/c.ncp'] and z7.read(T7['user-files/Desktop/show.rcfgx']) == RC,
+   'the tester\'s NovaStar files (Desktop, Documents three folders deep), binary as they are; not notes.txt, not an old or too deep one: %s' % uf7)
+r7b = alpha.build_report(dict(payload, anonymise=False, include=dict(payload['include'], project=False, recordings=False)))
+T7b = zipfile.ZipFile(r7b['path']).namelist()
+ok(not any('/user-files/' in n or '/other-installs/' in n or '/netcap-work/' in n for n in T7b), 'project / recordings unticked: no user files, older folders or recorder working files')
+# installs.json: in the per-user config dir, never in the Open Nova folder (which may be synced)
+inst = json.load(open(os.path.join(CFG, 'installs.json'), encoding='utf-8'))
+ok(inst[alpha.NOVA]['version'] == '9.9.9-alpha.0' and inst[alpha.NOVA]['seen'] >= NOW - 5 and OI in inst and alpha.note_install()[0] == alpha.NOVA
+   and not any(os.path.exists(os.path.join(alpha.NOVA, *p, 'installs.json')) for p in ((), ('app',), ('app', 'data'), ('tools',))),
+   'note_install: this folder (with its version) in <config dir>/installs.json, nothing in the Open Nova folder')
+inside = os.path.join(alpha.NOVA, 'app', 'data', 'opennova-test-config-must-not-exist')
+os.environ['OPENNOVA_CONFIG_DIR'] = inside
+try: ni = alpha.note_install()
+finally: os.environ['OPENNOVA_CONFIG_DIR'] = CFG
+ok(ni == [alpha.NOVA] and not os.path.exists(inside), 'a config dir inside the Open Nova folder: nothing written, only this folder known')
 
 # Send report: the .zip to the build's Nextcloud upload-only link (a stand-in server: the new WebDAV path, then the old one)
 from http.server import BaseHTTPRequestHandler  # noqa: E402
@@ -400,8 +488,12 @@ lf = os.path.join(oldlog, '20200101.txt'); open(lf, 'w').write('old'); os.utime(
 write_ver(channel='dev'); ok(alpha.prune() == [] and os.path.isdir(old), 'dev build: nothing is removed')
 write_ver(); rm = alpha.prune()
 ok('2020-01-01' in rm and not os.path.isdir(old) and not os.path.exists(lf) and os.path.exists(cur), 'alpha: recordings and helper logs older than keepDays removed, today\'s kept')
+oldcap, newcap = os.path.join(vend, 'capture.pcap'), os.path.join(vend, 'today.pcapng')
+open(newcap, 'wb').write(b'\x0a\x0d\x0d\x0a' + bytes(64))
+os.utime(oldcap, (time.time() - (alpha.REPORT_DAYS + 3) * 86400,) * 2)   # older than a report covers, younger than keepDays
 write_ver(keepMB=0); rm2 = alpha.prune()
-ok(os.path.exists(cur) and rm2 and not os.path.exists(os.path.join(vend, 'capture.pcap')), 'over keepMB: the oldest go, never the file being recorded')
+ok(os.path.exists(cur) and rm2 and not os.path.exists(oldcap) and os.path.exists(newcap),
+   'over keepMB: the oldest go — never the file being recorded, never anything a report covers (the last %d days)' % alpha.REPORT_DAYS)
 write_ver()
 
 # ------------------------------------------------------------------ the alpha package

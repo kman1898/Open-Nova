@@ -175,6 +175,21 @@ ok([(r['dir'], r.get('text')) for r in ws] == [('tx', txt.decode()), ('rx', txt.
 rt = wirelog.from_capture(wirelog.to_pcap([dict(r, seq=i + 1) for i, r in enumerate(hh[:2])]))
 ok([(r['method'], r['url'], r['status'], (r.get('resp') or {}).get('text')) for r in rt if r['kind'] == 'http'] ==
    [(r['method'], r['url'], r['status'], (r.get('resp') or {}).get('text')) for r in hh[:2]], 'http records -> .pcap -> back: the same calls and bodies')
+# traffic not decoded (FTP, another UDP port, IPv6): never dropped silently — one 'flow' summary each, plus a note for non-IPv4
+cap = struct.pack('<IHHiIII', 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+ftp_q, ftp_a = b'USER anonymous\r\n', b'230 Login ok\r\n'
+cap += tcp4(30.0, PC, MXIP, 52100, 31220, 1, ftp_q) + tcp4(30.5, MXIP, PC, 31220, 52100, 1, ftp_a)   # XCenter's FTP
+cap += wirelog._pkt(31.0, PC, MXIP, 17, struct.pack('!HHHH', 50000, 4001, 8 + 4, 0) + bytes([1, 2, 3, 4]))   # Unico UDP 4001
+v6 = bytes([2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x86, 0xDD]) + bytes(48)                                       # an IPv6 frame
+cap += struct.pack('<IIII', 32, 0, len(v6), len(v6)) + v6
+fr = wirelog.from_capture(cap)
+fl = [r for r in fr if r['kind'] == 'flow']
+ok([(r['proto'], r['packets'], r['bytes']) for r in fl] == [('tcp', 2, 30), ('udp', 1, 4)] and fl[0]['first'] == ftp_q.hex()
+   and {fl[0]['a'], fl[0]['b']} == {'10.11.12.1:52100', '10.11.12.13:31220'} and 'original capture' in fl[0]['note'],
+   'undecoded TCP / UDP: one flow record each (ends, packets, bytes, first bytes): %s' % [(r['proto'], r['a'], r['b'], r['packets'], r['bytes']) for r in fl])
+ok(any(r['kind'] == 'mark' and '1 packets that are not IPv4' in r.get('text', '') for r in fr), 'non-IPv4 packets counted in a note, not dropped silently')
+ok(not [r for r in wirelog.from_capture(wirelog.to_pcap(hh[:2])) if r['kind'] == 'flow'], 'decoded traffic (HTTP here) never shows up as a flow too')
+
 # polling (VMP asks the same every few seconds): a repeated answer is written once, later ones point at it; nothing lost
 poll = b'GET /api/v1/screen/processing HTTP/1.1\r\nHost: 10.11.12.13:8001\r\nUser-Agent: VMP\r\n\r\n'
 pa = b'{"code":0,"data":[{"brightness":80}]}'; pb = b'{"code":0,"data":[{"brightness":60}]}'

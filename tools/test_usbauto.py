@@ -157,8 +157,38 @@ ok(len(f.did('stop')) == 2 and s['state'] in ('waiting', 'armed') and not f.yiel
 ok(any('NovaLCT restarted' in m for m in f.marks), 'restart recorded')
 s = f.go(c, s=A.LCT_CONNECT_WAIT)
 ok(s['state'] == 'released' and s['sub'] == 'capturing', 'restarted NovaLCT not connecting -> released and recorded again')
-f.cap = {'running': False, 'state': 'stopped'}; s = f.go(c)       # the 8 h / 1 GB limit ended it
+f.cap = {'running': False, 'state': 'stopped', 'say': 'stopped by itself after 480 min / 1000 MB (its limit: the time)'}; s = f.go(c)   # the 8 h / 1 GB limit ended it
 ok(len(f.did('stop')) == 3 and len(f.did('start')) == 4 and s['sub'] == 'capturing', 'a capture that ended by itself is decoded and the next one starts (consent stands)')
+ok(any('its limit: the time' in m for m in f.marks) and any('reached its limit (8 h / 1000 MB)' in m and 'asks for permission again' in m for m in f.marks),
+   'the 8 h / 1000 MB limit doesn’t end it silently: the marks say so, and that Windows asks again')
+ok(A.CAP_PART_MB and A.CAP_PART_MB < 300, 'the coordinator’s capture is saved + decoded every %d MB as it goes (under the 300 MB decode limit)' % A.CAP_PART_MB)
+
+# ------------------------------------------------------------------ holders: the NovaLCT family + any NovaStar program with a window
+NSD = r'C:\Program Files\Nova Star'
+hp = A.pick([{'name': 'NovaLCT.exe', 'pid': 1}, {'name': 'MarsServerProvider.exe', 'pid': 2},
+             {'name': 'SmartLCT.exe', 'pid': 3, 'path': NSD + r'\SmartLCT\SmartLCT.exe', 'window': True, 'session': 1},
+             {'name': 'Quiet.exe', 'pid': 4, 'path': NSD + r'\Quiet\Quiet.exe', 'window': False, 'session': 1},
+             {'name': 'UCenter_win.exe', 'pid': 5, 'path': NSD + r'\Unico\ucenter\ucenter_win.exe', 'window': True, 'session': 1},
+             {'name': 'python.exe', 'pid': 6, 'path': NSD + r'\py\python.exe', 'window': True, 'session': 1},
+             {'name': 'notepad.exe', 'pid': 7, 'path': r'C:\Windows\notepad.exe', 'window': True, 'session': 1}])
+ok(hp == {'novalct.exe': [1], 'marsserverprovider.exe': [2], 'smartlct.exe': [3]},
+   'programs that may hold the USB device: the NovaLCT family, and any NovaStar program with a window (not services, windowless ones, Python, others): %s' % sorted(hp))
+
+# ------------------------------------------------------------------ flush(): Report a problem while USB records
+import types   # noqa: E402
+keep_uc = sys.modules.get('usbcap')
+try:
+    sys.modules.pop('usbcap', None)
+    ok(A.flush() == {'ok': True, 'flushed': False}, 'flush with no USB capture module loaded: nothing to do')
+    got = []
+    sys.modules['usbcap'] = types.SimpleNamespace(flush=lambda why: got.append(why) or {'ok': True, 'flushed': True, 'nwl': '2026-12-03/vendor/captures/x_usb.nwl'})
+    A.AUTO = A.Coordinator(Fake())
+    r = A.flush()
+    ok(r['flushed'] and got == ['a problem report'] and any('saved what USB recorded so far' in m for m in A.AUTO.env.marks), 'flush(): usbcap.flush("a problem report"), marked')
+finally:
+    A.AUTO = None
+    if keep_uc is not None: sys.modules['usbcap'] = keep_uc
+    else: sys.modules.pop('usbcap', None)
 
 # ------------------------------------------------------------------ 4: NovaLCT already had the device when Open Nova started
 f, c = fresh(); f.lct(11); f.arm_err = 'Couldn’t open the NovaStar USB device (busy). If NovaLCT is running, close NovaLCT…'
@@ -263,7 +293,7 @@ if A.IS_WIN:
     ok(len(ps) > 5 and any(p['name'].lower() in ('python.exe', 'pythonw.exe', 'python3.exe') or p['pid'] == os.getpid() for p in ps), 'process list through Toolhelp32 (%d processes, %.0f ms)' % (len(ps), dt * 1000))
     ok(dt < 0.25, 'cheap enough to ask every %g s (%.0f ms)' % (A.POLL_S, dt * 1000))
     e = A.Env(); pr = e.processes()
-    ok(isinstance(pr, dict) and all(k in A.holder_exes() or k in A.LCT_EXES for k in pr), 'Env.processes: the NovaLCT family only (%s)' % (sorted(pr) or 'none running'))
+    ok(isinstance(pr, dict) and not any(k.startswith(('python', 'py.exe')) for k in pr), 'Env.processes: the NovaLCT family and NovaStar programs with a window, never Open Nova (%s)' % (sorted(pr) or 'none running'))
 else:
     print('SKIP the Windows process list (not Windows)')
 ok('novalct.exe' in A.holder_exes() and 'marsserverprovider.exe' in A.holder_exes(), 'the NovaLCT family comes from vendortap.APPS')

@@ -173,6 +173,11 @@ var DRV_COEX = {
   presetDelete: function (d, p) {
     return DRV.post('coex', '/api/coex/preset-delete', { host: d.hw.host, port: d.hw.port, slot: p.slot }).then(function (r) { return drvResult(r.ok, { error: r.error }); });
   },
+  // read-only: every panel's settings and state as VMP reads them (calibration switches, effect mode, thermal, brightness,
+  // gamma, card / firmware / modules, module flash check) and which of them differ between panels — Report a problem
+  readPanels: function (d) {
+    return DRV.post('coex', '/api/coex/panels', { host: d.hw.host, port: d.hw.port });
+  },
   readBackup: function (d) {   // the port backup pairs on the processor: [[card, masterPort, backupPort]] (card = its own, 0…)
     return DRV.post('coex', '/api/coex/read-backup', { host: d.hw.host, port: d.hw.port }).then(function (r) { return drvResult(r.ok, { pairs: r.pairs || [], error: r.error }); });
   },

@@ -7,7 +7,8 @@ the way Wireshark does. If recording fails, the vendor app never notices. The re
 
 How (Windows): pktmon only lets administrators record, so the helper (never elevated) starts tools/netcap_worker.py ONCE per
 session through Windows' permission prompt — the tester's one "Allow recording" — and tells it on / off / cut / quit through a
-control file. The worker records only the NovaStar ports (PORTS: pktmon allows 32 single-port filters), whole packets, one copy
+control file. The worker records only NovaStar traffic (win_filters: the main ports + every processor's address; pktmon
+allows 32 filters, single ports, no ranges), whole packets, one copy
 per network adapter, into diagnostics/netcap-work/<session>/run<N>/; every SAVE_EVERY_S while it records (and for Report a
 problem) it saves what it has so far without stopping for long (a cut), and when the vendor app closes it stops; each part is
 converted to .pcapng.
@@ -31,11 +32,17 @@ The coordinator (run(), a helper thread like tools/usbauto.py) looks every POLL_
   unsupported     an app is open but this computer has no usable recorder (Windows before 10 2004 …)
 Every change is a recorder mark (source 'vendor').
 
-  PORTS                    the ports recorded (VENDOR_CAPTURE.md §3, cut to pktmon's 32 filters)
+Which programs: NovaLCT, VMP, Unico, CabinetTool by name, and ANY other NovaStar program that has a window (its folder
+"Nova Star" / "NovaStar", its publisher, its macOS bundle id: vendortap.nova_program), named by its executable. Their
+background services (UCenter, XCenter, MarsServerProvider …) never start a recording; they are tagged in it.
+
+  PORT_RANGES / PORTS      everything NovaStar's programs use; win_filters(ips) = pktmon's 32 filters (the main ports +
+                           the processors' addresses), tcpdump_ranges() = the Mac's filter (all of them)
   Coordinator(env) / Env   the logic and the real world (tests pass a fake one)
   status() / allow() / flush(timeout)   the app's line, its button, Report a problem's "what was recorded so far"
   handle(path, body)       /api/hw/vendor/net-auto, net-auto-allow, net-status (vendortap.handle passes them on)
-  report_md()              REPORT.md's lines
+  report_md()              REPORT.md's lines: a table per program (open / recorded from-to, why not), what was filtered,
+                           and what is never recorded (loopback: LOOPBACK_NOTE)
 """
 import json
 import os
@@ -53,10 +60,36 @@ IS_WIN, IS_MAC = sys.platform == 'win32', sys.platform == 'darwin'
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORKER = os.path.join(HERE, 'netcap_worker.py')
 
-# NovaLCT: discovery UDP 3800, TG on TCP 5200 (MCTRL / VX …) and 5201+ (one per H output slot; an H20 has the most);
-# Unico: 5600 discovery, 8088 REST + WebSocket, 15200 central control; VMP / COEX: 54622-54624 + 54700 announcements,
-# 8001 REST + WS, 9001 HTTPS. pktmon: at most 32 filters, single ports (no ranges) -> 3800 + 5200-5220 + 3 + 6 = 31.
-PORTS = [3800] + list(range(5200, 5221)) + [5600, 8088, 15200, 54622, 54623, 54624, 54700, 8001, 9001]
+# Everything NovaStar's programs use on the network (VENDOR_CAPTURE.md §3 + the audit of 2026-12-03):
+# NovaLCT: discovery UDP 3800, TG on TCP 5200 (MCTRL / VX …) and 5201-5232 (one per H output card), 16602-16605 to a
+# Taurus; H series: its web API on TCP 80; Unico: 5600 discovery, UDP 4001 / 5353 (mDNS) / 5800, 8088 REST + WebSocket,
+# 15200 central control; VMP / COEX: 54622-54624 + 54700 announcements, 8001 REST + WS, 9001 HTTPS; XCenter's FTP 31220.
+PORT_RANGES = [(80, 80), (3800, 3800), (4001, 4001), (5200, 5232), (5353, 5353), (5600, 5600), (5800, 5800), (8001, 8001), (8088, 8088),
+               (9001, 9001), (15200, 15200), (16602, 16605), (31220, 31220), (54622, 54624), (54700, 54700)]
+PORTS = sorted(set(p for a, b in PORT_RANGES for p in range(a, b + 1)))     # all of them, single (tags, the connection table)
+PORTS_SET = set(PORTS)
+# Windows' pktmon takes at most 32 filters, each a single port or address (no port ranges), and the 52 ports above don't
+# fit. So (Windows): FILTER_PORTS = the discovery / control ports every conversation starts on (19 filters), and the other
+# 13 go to the PROCESSORS THEMSELVES: every private address a NovaStar program talks to on one of PORTS (the connection
+# table, sampled every POLL_S while an app is open) gets an address filter, which records ALL of that processor's traffic
+# (the H's 5201-5232 output cards, its web API on 80, a Taurus' 16602-16605 …) and nothing of the PC's other traffic.
+# Until 13 processors are known, the free filters take FILL_PORTS (the first H output cards) so they are there from the
+# first packet. A new processor address = a cut (stop, new filters, start: about a second, like the save every
+# SAVE_EVERY_S), at most every FILTER_GAP_S. Port 80 on its own is never filtered (all web browsing): only through the
+# processors' addresses. [I] pktmon live-unconfirmed: "-i <address>" matching source OR destination, and an address
+# filter counting as one of the 32. macOS / Linux tcpdump take port ranges: there the filter is all of PORT_RANGES
+# (port 80 only to private addresses).
+# Not recorded at all: what stays inside this computer (loopback, 127.0.0.1): VMP <-> XCenter (19100), NovaLCT <-> its
+# XCenter / MarsServer, Unico's window <-> UCenter, CabinetTool <-> its UCenter. pktmon records the network adapters only
+# (--comp nics) and tcpdump the en* / bridge interfaces. LOOPBACK_NOTE says so in the app and REPORT.md.
+FILTER_PORTS = [3800, 5200, 5600, 8088, 15200, 54622, 54623, 54624, 54700, 8001, 9001, 4001, 5353, 5800, 16602, 16603, 16604, 16605, 31220]
+FILL_PORTS = list(range(5201, 5233))
+MAX_FILTERS = 32
+MAX_IPS = MAX_FILTERS - len(FILTER_PORTS)
+FILTER_GAP_S = 15.0
+LOOPBACK_NOTE = ('Not recorded: what NovaStar’s programs say inside this computer (loopback 127.0.0.1: VMP ↔ XCenter, NovaLCT ↔ '
+                 'its XCenter / MarsServer, Unico’s and CabinetTool’s window ↔ UCenter). pktmon / tcpdump record the network adapters only; '
+                 'their logs (vendor/logs) are what there is of it.')
 POLL_S = 2.5
 PART_MB = 32             # one recorded file at most (each is decoded into memory: keep it modest)
 MAX_MB = 4000            # one recording stops by itself beyond this
@@ -66,10 +99,31 @@ SAVED_SHOW_S = 300       # "recording saved" stays on the line this long
 # Tools ▸ Diagnostics and a report have it with NovaLCT / VMP / Unico and Open Nova still open, and closing Open Nova's
 # window (which can't wait for a save) loses at most these last minutes until its next start picks them up.
 SAVE_EVERY_S = 120
-# the apps whose being open starts a recording (their services — UCenter, XCenter — run all the time and don't)
-APP_EXES = {'novalct.exe': 'NovaLCT', 'novalct lite.exe': 'NovaLCT Lite', 'vmp.exe': 'VMP', 'unico.exe': 'Unico'}
-MAC_APPS = {'NovaLCT': 'NovaLCT', 'VMP': 'VMP', 'Coex VMP': 'VMP', 'Unico': 'Unico'}
+# the apps whose being open starts a recording (their services — UCenter, XCenter — run all the time and don't). Besides
+# these, ANY other NovaStar program with a window starts one too (vendortap.nova_program: its folder / publisher / bundle
+# id, a visible window, not a service-like name), named by its executable (CabinetTool, SmartLCT, ViPlex …).
+APP_EXES = {'novalct.exe': 'NovaLCT', 'novalct lite.exe': 'NovaLCT Lite', 'vmp.exe': 'VMP', 'unico.exe': 'Unico', 'cabinettool.exe': 'CabinetTool'}
+MAC_APPS = {'NovaLCT': 'NovaLCT', 'VMP': 'VMP', 'Coex VMP': 'VMP', 'Unico': 'Unico', 'CabinetTool': 'CabinetTool'}
 PKTMON_MIN_BUILD = 19041  # Windows 10 2004: pktmon start --capture, etl2pcap
+
+
+def win_filters(ips):
+    """The 32 pktmon filters for these processor addresses -> {'ports': [...], 'ips': [...]} (FILTER_PORTS first)."""
+    ips = [x for x in ips if _private(x)][:MAX_IPS]
+    return {'ports': FILTER_PORTS + FILL_PORTS[:MAX_FILTERS - len(FILTER_PORTS) - len(ips)], 'ips': ips}
+
+
+def tcpdump_ranges():
+    """PORT_RANGES as the worker's --ranges ('80,3800,5200-5232,…'): the Mac / Linux filter."""
+    return ','.join('%d' % a if a == b else '%d-%d' % (a, b) for a, b in PORT_RANGES)
+
+
+def _private(ip):
+    """A processor's address: private / link-local IPv4, not loopback, multicast, broadcast or 0.0.0.0."""
+    import ipaddress
+    try: a = ipaddress.IPv4Address(str(ip))
+    except ValueError: return False
+    return a.is_private and not (a.is_loopback or a.is_multicast or a.is_unspecified or a.is_reserved or str(a).endswith('.255'))
 
 
 def _vt():
@@ -106,13 +160,13 @@ def _owner_names():
     return out
 
 
-def win_owners(want_pids):
-    """{local port: pid} of this computer's IPv4 TCP connections to / from PORTS and UDP sockets of want_pids (Windows'
-    connection table, iphlpapi: no child process)."""
+def win_table():
+    """Windows' IPv4 connection table (iphlpapi, read-only, no child process): ([(local ip, local port, remote ip,
+    remote port, pid)] TCP, [(local port, pid)] UDP)."""
     import ctypes
     from ctypes import wintypes as W
     iph = ctypes.WinDLL('iphlpapi')
-    out, ps = {}, set(PORTS)
+    tcp, udp = [], []
     for fn, cls, row in ((iph.GetExtendedTcpTable, 5, 24), (iph.GetExtendedUdpTable, 1, 12)):   # *_OWNER_PID(_ALL)
         size = W.DWORD(0)
         fn(None, ctypes.byref(size), False, 2, cls, 0)
@@ -123,12 +177,33 @@ def win_owners(want_pids):
         for i in range(n):
             o = 4 + i * row
             if row == 24:
-                _, _, lp, _, rp, pid = struct.unpack_from('<IIIIII', raw, o)
-                lp, rp = socket.ntohs(lp & 0xFFFF), socket.ntohs(rp & 0xFFFF)
-                if rp in ps or lp in ps: out[lp] = pid
+                _, la, lp, ra, rp, pid = struct.unpack_from('<IIIIII', raw, o)
+                tcp.append((socket.inet_ntoa(struct.pack('<I', la)), socket.ntohs(lp & 0xFFFF), socket.inet_ntoa(struct.pack('<I', ra)),
+                            socket.ntohs(rp & 0xFFFF), pid))
             else:
                 _, lp, pid = struct.unpack_from('<III', raw, o)
-                if pid in want_pids: out[socket.ntohs(lp & 0xFFFF)] = pid
+                udp.append((socket.ntohs(lp & 0xFFFF), pid))
+    return tcp, udp
+
+
+def win_owners(want_pids, table=None):
+    """{local port: pid} of this computer's IPv4 TCP connections to / from PORTS and UDP sockets of want_pids."""
+    tcp, udp = table or win_table()
+    out, ps = {}, set(PORTS)
+    for _, lp, _, rp, pid in tcp:
+        if rp in ps or lp in ps: out[lp] = pid
+    for lp, pid in udp:
+        if pid in want_pids: out[lp] = pid
+    return out
+
+
+def peers_of(tcp, pids):
+    """The processors these programs talk to: private remote addresses on one of PORTS (not this computer's own), in the
+    order seen. tcp: win_table()'s TCP rows."""
+    own = set(r[0] for r in tcp)
+    out = []
+    for la, lp, ra, rp, pid in tcp:
+        if pid in pids and rp in PORTS_SET and ra not in own and _private(ra) and ra not in out: out.append(ra)
     return out
 
 
@@ -151,37 +226,68 @@ class Env:
         return False, 'NovaStar’s apps don’t run on Linux'
 
     def processes(self):
-        """[{name, pid}] of every process."""
+        """[{name, pid, path, window, session …}] of every process (vendortap.win_enrich / mac_enrich: what nova_program needs)."""
+        vt = _vt()
         if self.win:
             import usbauto
-            return usbauto.win_processes()
-        vt = _vt()
-        return vt.parse_ps(vt._run(['ps', '-axo', 'pid=,comm='], 10))
+            procs = usbauto.win_processes()
+            try: vt.win_enrich(procs)
+            except Exception:  # noqa: BLE001 - without paths only the known names count
+                pass
+            return procs
+        return vt.mac_enrich(vt.parse_ps(vt._run(['ps', '-axo', 'pid=,comm='], 10)))
 
     def apps(self, procs):
-        """{app name: [pids]} of the NovaStar apps open now (the ones that start a recording)."""
-        out = {}
+        """{app name: [pids]} of the NovaStar apps open now (the ones that start a recording): the known ones by name, and
+        any other NovaStar program with a window (vendortap.nova_program, ui), named by its executable."""
+        out, vt = {}, _vt()
         for p in procs:
             n = str(p['name'])
             name = APP_EXES.get(n.lower()) if self.win else MAC_APPS.get(n.replace('.app', ''))
+            if not name:
+                g = vt.nova_program(p, win=self.win)
+                if g and g['ui']: name = g['name']
             if name: out.setdefault(name, []).append(p['pid'])
+        return out
+
+    def _pidnames(self, procs):
+        """{pid: program} of every NovaStar program (services too) and Open Nova."""
+        names, vt = _owner_names(), _vt()
+        out = {}
+        for p in procs:
+            n = names.get(str(p['name']).lower())
+            if not n:
+                g = vt.nova_program(p, win=self.win)
+                n = g['name'] if g else None
+            if n: out[p['pid']] = n
+        out[os.getpid()] = 'Open Nova'
         return out
 
     def owners(self, procs):
         """{local port: program name} for the record tags (Windows only; {} elsewhere)."""
         if not self.win: return {}
-        names, me = _owner_names(), os.getpid()
-        pidname = {p['pid']: names.get(str(p['name']).lower()) for p in procs}
-        pidname[me] = 'Open Nova'
-        try: ports = win_owners(set(k for k, v in pidname.items() if v))
+        pidname = self._pidnames(procs)
+        try: ports = win_owners(set(pidname))
         except (OSError, AttributeError, ValueError):
             return {}
         return {lp: pidname.get(pid) or 'pid %d' % pid for lp, pid in ports.items() if pidname.get(pid) or pid}
 
+    def peers(self, procs):
+        """[processor address] the NovaStar programs talk to now, then the ones Open Nova itself talks to (likely the same
+        walls: their filters are then there before the vendor app connects). Windows: for the address filters; elsewhere
+        tcpdump records every NovaStar port anyway: []."""
+        if not self.win: return []
+        pids = set(self._pidnames(procs)) - {os.getpid()}
+        try: tcp, _ = win_table()
+        except (OSError, AttributeError, ValueError):
+            return []
+        out = peers_of(tcp, pids)
+        return out + [x for x in peers_of(tcp, {os.getpid()}) if x not in out]
+
     def launch(self, d):
         """Start the worker elevated (blocks while Windows' prompt / the Mac's password dialog is up).
         -> {ok, handle?} or {ok: False, state: 'refused' / 'failed', error}"""
-        args = ['--dir', d, '--parent', str(os.getpid()), '--ports', ','.join(map(str, PORTS)), '--partmb', str(PART_MB), '--maxmb', str(MAX_MB)]
+        args = worker_args(d)
         if self.win:
             import usbcap
             exe = sys.executable
@@ -197,7 +303,7 @@ class Env:
             import pwd
             u = pwd.getpwuid(os.getuid())
             cmd = ' '.join(shlex.quote(x) for x in [sys.executable, '-I', WORKER] + args + ['--user', u.pw_name, '--uid', str(os.getuid())])
-            script = 'do shell script "%s > /dev/null 2>&1 &" with administrator privileges with prompt "Open Nova records what NovaLCT, VMP and Unico say to your processors (it only listens)."' % (
+            script = 'do shell script "%s > /dev/null 2>&1 &" with administrator privileges with prompt "Open Nova records what NovaStar’s programs (NovaLCT, VMP, Unico …) say to your processors (it only listens)."' % (
                 (cmd).replace('\\', '\\\\').replace('"', '\\"'))
             try: r = subprocess.run(['osascript', '-e', script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
             except (OSError, subprocess.SubprocessError) as e:
@@ -223,6 +329,13 @@ class Env:
 
     def mark(self, text):
         wirelog.mark('Network recording: ' + text, source='vendor')
+
+
+def worker_args(d):
+    """netcap_worker.py's arguments: the first filters (Windows: FILTER_PORTS + FILL_PORTS; control.json then says the
+    filters for the processors found), the Mac's port ranges, the file sizes."""
+    return ['--dir', d, '--parent', str(os.getpid()), '--ports', ','.join(map(str, win_filters([])['ports'])), '--ranges', tcpdump_ranges(),
+            '--partmb', str(PART_MB), '--maxmb', str(MAX_MB)]
 
 
 def _read_json(p):
@@ -265,6 +378,12 @@ class Coordinator:
         self.owners = {}            # local port -> program, gathered while recording
         self.history = []
         self.leftovers_done = False
+        self.ips = []               # processor addresses the NovaStar programs talk to (Windows: address filters)
+        self.ips_over = []          # more than MAX_IPS: only their NovaStar ports are recorded
+        self.filters_sent = None    # the filters last written to control.json
+        self.fcut_at = 0.0          # when the filters last changed during a recording
+        self.progs = {}             # per program: {open: [[from, to]], rec: [[from, to]], why: [[at, text]], before}
+        self.ticks = 0
 
     def _set(self, state):
         if state != self.state:
@@ -275,8 +394,27 @@ class Coordinator:
     def _control(self, want):
         self.want = want
         if self.dir:
-            try: _write_json(os.path.join(self.dir, 'control.json'), {'want': want, 'cut': self.cut, 'why': self.cut_why, 'retry': self.retry, 'at': self.env.now()})
+            c = {'want': want, 'cut': self.cut, 'why': self.cut_why, 'retry': self.retry, 'at': self.env.now()}
+            if self.env.win: self.filters_sent = win_filters(self.ips); c.update(self.filters_sent)
+            try: _write_json(os.path.join(self.dir, 'control.json'), c)
             except OSError as e: self.error = str(e)
+
+    def _learn(self, procs):
+        """Processor addresses seen now (the connection table) -> self.ips (Windows: they become address filters)."""
+        if not self.env.win: return
+        try: peers = self.env.peers(procs)
+        except Exception:  # noqa: BLE001 - only the filters miss out
+            return
+        new = [x for x in peers if x not in self.ips and x not in self.ips_over and _private(x)]
+        if not new: return
+        fit = new[:max(0, MAX_IPS - len(self.ips))]
+        over = new[len(fit):]
+        if fit:
+            self.ips += fit
+            self.env.mark('processor address%s seen: %s (all of its traffic is recorded)' % ('es' if len(fit) > 1 else '', ', '.join(fit)))
+        if over:
+            self.ips_over += over
+            self.env.mark('more processors than pktmon’s 32 filters hold: %s recorded on the NovaStar ports only' % ', '.join(over))
 
     # ---- one look
     def tick(self):
@@ -284,8 +422,38 @@ class Coordinator:
             try: self._tick()
             except Exception as e:  # noqa: BLE001 - the coordinator never stops; the problem is recorded
                 self.env.mark('error: %s: %s' % (type(e).__name__, e))
+            try: self._track()
+            except Exception as e:  # noqa: BLE001
+                self.env.mark('error (tracking): %s: %s' % (type(e).__name__, e))
             self._words()
             return self.status()
+
+    # ---- per program: open from / to, recorded from / to, and why not (REPORT.md)
+    WHY = {'needs-consent': 'not allowed yet (Allow recording not clicked)', 'asking': 'waiting for the permission prompt',
+           'starting': 'the recorder was starting', 'refused': 'the permission prompt was answered No',
+           'busy': 'pktmon was in use by another program', 'failed': 'the recorder failed', 'unsupported': 'this computer can’t record',
+           'off': 'recording is turned off', 'idle': '', 'saving': '', 'saved': ''}
+
+    def _why(self):
+        w = self.WHY.get(self.state, self.state)
+        if w and self.state in ('failed', 'unsupported', 'busy') and self.error: w += ': ' + self.error[:200]
+        return w
+
+    def _track(self):
+        now = self.env.now()
+        self.ticks += 1
+        rec = self.state == 'recording'
+        for name in set(self.apps) | set(self.progs):
+            p = self.progs.setdefault(name, {'open': [], 'rec': [], 'why': [], 'before': False})
+            isopen = name in self.apps
+            for k, on in (('open', isopen), ('rec', isopen and rec)):
+                segs = p[k]
+                if on and (not segs or segs[-1][1] is not None): segs.append([now, None])
+                elif not on and segs and segs[-1][1] is None: segs[-1][1] = now
+            if isopen and self.ticks == 1 and not p['open'][:-1]: p['before'] = True     # open before Open Nova looked
+            if isopen and not rec:
+                w = self._why()
+                if w and (not p['why'] or p['why'][-1][1] != w): p['why'] = (p['why'] + [[now, w]])[-12:]
 
     def _tick(self):
         env = self.env
@@ -320,6 +488,7 @@ class Coordinator:
         if running and apps:
             owners = env.owners(procs)
             if owners: self.owners.update(owners)
+        if apps: self._learn(procs)
         if apps:
             if self.refused: return self._set('refused')
             if not self.consent: return self._set('failed' if self.state == 'failed' else 'busy' if self.state == 'busy' else 'needs-consent')
@@ -329,6 +498,13 @@ class Coordinator:
             if self.want != 'on': self._control('on')
             st = ws.get('state')
             if st == 'capturing':
+                if env.win and win_filters(self.ips) != self.filters_sent and ws.get('cut') == self.cut and env.now() - self.fcut_at >= FILTER_GAP_S:
+                    # a processor seen for the first time: the recorder restarts with its address filter (a cut: saved so far too)
+                    self.cut += 1; self.cut_at = self.fcut_at = env.now()
+                    self.cut_why = 'new filters: processor addresses %s' % (', '.join(self.ips) or '—')
+                    self._control('on')
+                    env.mark('the filters change (%s): the recorder restarts with them' % self.cut_why)
+                    return self._set('recording')
                 if self.cut_at is None: self.cut_at = env.now()
                 elif env.now() - self.cut_at >= SAVE_EVERY_S and ws.get('cut') == self.cut and not self.importing and ws.get('bytes'):
                     self.cut += 1; self.cut_at = env.now()
@@ -471,7 +647,8 @@ class Coordinator:
                                           ' · saved %s' % time.strftime('%H:%M', time.localtime(sv['at']))
                                           if sv.get('at') and self.env.now() - sv['at'] < 3 * SAVE_EVERY_S else '')
             tip = ('Open Nova listens; %s talks to the processors as always. What is recorded is saved every %d minutes as it goes '
-                   '(Tools ▸ Diagnostics) and goes into Report a problem: nothing needs closing.') % (who, max(1, SAVE_EVERY_S // 60))
+                   '(Tools ▸ Diagnostics) and goes into Report a problem: nothing needs closing. What stays inside this computer '
+                   '(loopback) isn’t recorded.') % (who, max(1, SAVE_EVERY_S // 60))
         elif st == 'saving': say = 'Saving the %s recording…' % who
         elif st == 'saved':
             s = self.saved or {}
@@ -487,7 +664,11 @@ class Coordinator:
         ws = self.ws or {}
         return {'ok': True, 'state': self.state, 'say': self.say, 'tip': self.tip, 'action': self.action, 'apps': sorted(self.apps),
                 'consent': self.consent, 'refused': self.refused, 'error': self.error, 'worker': {k: ws.get(k) for k in ('state', 'bytes', 'run', 'error', 'backend', 'log')} if ws else None,
-                'saved': self.saved, 'ports': PORTS, 'history': list(self.history[-10:])}
+                'saved': self.saved, 'ports': PORTS, 'history': list(self.history[-10:]),
+                'filters': (self.filters_sent or win_filters(self.ips)) if self.env.win else {'ranges': tcpdump_ranges()},
+                'processors': list(self.ips), 'processorsOver': list(self.ips_over), 'notRecorded': LOOPBACK_NOTE,
+                'programs': {k: {'open': [list(x) for x in v['open']], 'recorded': [list(x) for x in v['rec']], 'why': [list(x) for x in v['why']],
+                                 'openBeforeOpenNova': v['before']} for k, v in self.progs.items()}}
 
 
 def import_file(path, names, owners, n=1, of=1):
@@ -568,12 +749,44 @@ import atexit   # noqa: E402 - the worker also stops by itself when the helper's
 atexit.register(_atexit)
 
 
-def report_md():
-    if AUTO is None: return []
-    a = AUTO.status()
-    return ['Network recording (pktmon / tcpdump, passive): %s%s; %s; recent: %s' % (
-        a['state'], ' — ' + AUTO.say if AUTO.say else '', 'allowed this session' if a['consent'] else 'not allowed this session' + (' (prompt answered No)' if a['refused'] else ''),
-        ', '.join(h['state'] for h in a['history']) or '—') + (' Error: %s' % a['error'] if a['error'] else ''), '']
+def _hm(t, now=None):
+    """A time for REPORT.md: 14:05:09, with the day when it isn't today."""
+    if t is None: return 'now'
+    lt, ln = time.localtime(t), time.localtime(now if now is not None else time.time())
+    return time.strftime('%H:%M:%S' if lt[:3] == ln[:3] else '%Y-%m-%d %H:%M:%S', lt)
+
+
+def _spans(segs, now=None):
+    return ', '.join('%s–%s' % (_hm(a, now), _hm(b, now)) for a, b in segs) or '—'
+
+
+def report_md(c=None):
+    """REPORT.md's lines: the recorder's state, then one row per NovaStar program seen this session: when it was open, when
+    it was recorded, and why not when it wasn't; what is never recorded (loopback)."""
+    c = c or AUTO
+    if c is None: return []
+    a, now = c.status(), c.env.now()
+    L = ['Network recording (pktmon / tcpdump, passive): %s%s; %s; recent: %s' % (
+        a['state'], ' — ' + c.say if c.say else '', 'allowed this session' if a['consent'] else 'not allowed this session' + (' (prompt answered No)' if a['refused'] else ''),
+        ', '.join('%s %s' % (h['state'], _hm(h['at'], now)) for h in a['history']) or '—') + (' Error: %s' % a['error'] if a['error'] else ''), '']
+    if c.progs:
+        L += ['| Program | Open | Recorded | Not recorded because |', '|---|---|---|---|']
+        for name in sorted(c.progs):
+            p = c.progs[name]
+            why = ['%s %s' % (_hm(t, now), w) for t, w in p['why']]
+            if p['before']: why.insert(0, 'already open when Open Nova started: before that, not recorded')
+            if not c.env.win and c.env.mac: why.append('macOS recording is untested')
+            if not c.env.win and not c.env.mac: why.append('NovaStar’s apps don’t run on Linux: no recording here')
+            L.append('| %s | %s | %s | %s |' % (name, _spans(p['open'], now), _spans(p['rec'], now), '; '.join(why) or '—'))
+        L.append('')
+    f = a['filters']
+    if c.env.win:
+        L.append('Recorded (pktmon, network adapters): ports %s, and all traffic of the processors %s.' % (
+            ', '.join(map(str, f['ports'])), ', '.join(f['ips']) or '(none seen yet)') +
+            (' More processors than the filters hold, recorded on those ports only: %s.' % ', '.join(a['processorsOver']) if a['processorsOver'] else ''))
+    else:
+        L.append('Recorded (tcpdump, en* / bridge): ports %s (port 80 to private addresses only).' % f['ranges'])
+    return L + [LOOPBACK_NOTE, '']
 
 
 def handle(p, body):

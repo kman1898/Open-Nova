@@ -20,11 +20,12 @@ import zipfile
 
 TMP = tempfile.mkdtemp(prefix='opennova_errreport_test_')
 for k, v in {'OPENNOVA_DIAG': 'diag', 'OPENNOVA_VERSION_FILE': 'version.json', 'OPENNOVA_ALPHA_SETTINGS': 'alpha-settings.json',
-             'OPENNOVA_REPORT_DIR': 'reports', 'OPENNOVA_HELPER_LOGS': 'logs'}.items():
+             'OPENNOVA_REPORT_DIR': 'reports', 'OPENNOVA_HELPER_LOGS': 'logs', 'OPENNOVA_CONSOLE_LOG': os.path.join('applogs', 'console.txt'),
+             'OPENNOVA_CONFIG_DIR': 'config', 'OPENNOVA_USER_HOME': 'home'}.items():   # installs.json / Desktop files: temporary too
     os.environ[k] = os.path.join(TMP, v)
 os.environ.pop('OPENNOVA_ALPHA', None)
 with open(os.environ['OPENNOVA_VERSION_FILE'], 'w', encoding='utf-8') as f:
-    json.dump({'name': 'Open Nova', 'version': '0.1.0-alpha.9', 'build': '20261029-test', 'channel': 'dev', 'readOnly': False, 'unlock': None}, f)
+    json.dump({'name': 'Open Nova', 'version': '9.9.9-alpha.0', 'build': '20261029-test', 'channel': 'dev', 'readOnly': False, 'unlock': None}, f)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import alpha      # noqa: E402
@@ -80,7 +81,7 @@ try:
               'log': ['14:03:10.100 PC 1a2b   ui_click   [tq1-6] {"id":"btnSendHdr","text":"Send"}', '14:03:10.250 PC 1a2b   client_error [tq1-6] {"message":"TypeError"}']}
     code, rep = post('/api/hw/report', {'text': 'it broke', 'include': {'project': False, 'recordings': True, 'logs': False, 'processors': False, 'system': False},
                                         'files': [], 'summary': {'app': {}}, 'prompt': prompt})
-    ok(code == 200 and rep.get('ok') and rep.get('os') and rep.get('version') == '0.1.0-alpha.9', 'report made, with OS and version for the issue text (%s, %s)' % (rep.get('name'), rep.get('os')))
+    ok(code == 200 and rep.get('ok') and rep.get('os') and rep.get('version') == '9.9.9-alpha.0', 'report made, with OS and version for the issue text (%s, %s)' % (rep.get('name'), rep.get('os')))
     z = zipfile.ZipFile(rep['path']); md = z.read(z.namelist()[0]).decode('utf-8')
     sec = md.split('## Error that prompted this report', 1)[1].split('\n## ', 1)[0] if '## Error that prompted this report' in md else ''
     ok(sec and md.index('## Error that prompted this report') < md.index('## What happened'), 'REPORT.md: "Error that prompted this report" at the top, before What happened')

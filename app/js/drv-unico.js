@@ -156,6 +156,10 @@ var DRV_UNICO = {
   presetRename: function (d, p, name) {
     return DRV.post('unico', '/api/unico/preset-rename', { host: d.hw.host, port: d.hw.port, id: p.id, name: name }).then(function (r) { return drvResult(r.ok, { error: r.error }); });
   },
+  // read-only: every panel's settings and state (cabinet/info-v2 + runtime monitor) and which differ — Report a problem
+  readPanels: function (d) {
+    return DRV.post('unico', '/api/unico/panels', { host: d.hw.host, port: d.hw.port });
+  },
   readBackup: function (d) {   // the port backup pairs on the processor: [[card, masterPort, backupPort]] (card = its own, 0…)
     return DRV.post('unico', '/api/unico/read-backup', { host: d.hw.host, port: d.hw.port }).then(function (r) { return drvResult(r.ok, { pairs: r.pairs || [], roles: r.deviceBackup || [], error: r.error }); });
   },

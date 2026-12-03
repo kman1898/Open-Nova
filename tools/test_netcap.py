@@ -165,6 +165,7 @@ class Fake(N.Env):
     def __init__(self):
         self.procs, self.sup, self.launches, self.uac, self.marks, self.parent = [], (True, ''), 0, 'yes', [], None
         self.t = time.time()
+        self.peerlist = []
 
     def disabled(self): return os.environ.get('OPENNOVA_NET_CAPTURE') == '0'
 
@@ -174,11 +175,14 @@ class Fake(N.Env):
 
     def owners(self, procs): return {LCT_PORT: 'NovaLCT', ON_PORT: 'Open Nova', 55000: 'NovaLCT', VMP_PORT: 'VMP'} if procs else {}
 
+    def peers(self, procs): return list(self.peerlist)
+
     def launch(self, d):
         self.launches += 1
         if self.uac == 'no': return {'ok': False, 'state': 'refused', 'error': 'Windows’ prompt was answered No'}
-        args = [sys.executable, '-I', N.WORKER, '--dir', d, '--parent', str(self.parent or os.getpid()), '--ports', ','.join(map(str, N.PORTS)),
-                '--partmb', '32', '--pktmon', STANDIN, '--backend', 'pktmon']     # the pktmon stand-in on Linux / macOS CI too
+        wa = N.worker_args(d)
+        wa[wa.index('--parent') + 1] = str(self.parent or os.getpid())
+        args = [sys.executable, '-I', N.WORKER] + wa + ['--partmb', '32', '--pktmon', STANDIN, '--backend', 'pktmon']   # the pktmon stand-in on Linux / macOS CI too
         p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=open(os.path.join(TMP, 'worker_err.txt'), 'a'))
         return {'ok': True, 'handle': p}
 
@@ -239,7 +243,8 @@ def t_consent_and_record():
     s = until(c, lambda s: s['state'] == 'recording', what='recording')
     ok(s['state'] == 'recording' and c.say.startswith('NovaLCT is open · recording'), 'recording: "%s"' % c.say)
     st = pm_state()
-    ok(len(st['filters']) == len(N.PORTS) <= 32 and ['OpenNova5201', '-p', '5201'] in st['filters'], 'filters: %d single ports (pktmon allows 32), the H ports among them' % len(st['filters']))
+    ok(len(st['filters']) == N.MAX_FILTERS == 32 and ['OpenNova5201', '-p', '5201'] in st['filters'] and ['OpenNova3800', '-p', '3800'] in st['filters'],
+       'filters: %d (pktmon allows 32): the main ports, the free ones the first H output cards (no processor seen yet)' % len(st['filters']))
     start = [x for x in st['calls'] if x.startswith('start')][-1]
     ok('--capture' in start and '--comp nics' in start and '--pkt-size 0' in start and '-m multi-file' in start and 'netcap-work' in start,
        'pktmon start: whole packets, one copy per adapter, a new file every 32 MB, into netcap-work: %s' % start[:160])
@@ -417,13 +422,156 @@ def t_other():
         ok(isinstance(o, dict), 'Windows’ connection table read (iphlpapi, read-only): %d entries' % len(o))
         on = e.owners([{'name': 'python.exe', 'pid': os.getpid()}])
         ok(isinstance(on, dict), 'owners() works on this PC')
-    ok(len(N.PORTS) <= 32 and 3800 in N.PORTS and 5201 in N.PORTS and 8088 in N.PORTS and 8001 in N.PORTS, 'ports: %d, NovaLCT + Unico + COEX' % len(N.PORTS))
+    ok(all(p in N.PORTS for p in (80, 3800, 4001, 5201, 5232, 5353, 5800, 8088, 8001, 16602, 16605, 31220, 54700)),
+       'ports: %d, NovaLCT (H output cards to 5232, Taurus 16602-16605, H web 80) + Unico (4001 / 5353 / 5800) + COEX + XCenter FTP' % len(N.PORTS))
     ok(N.handle('net-auto', {})['ok'], 'helper route net-auto')
+
+
+NS = r'C:\Program Files\Nova Star'
+
+
+def t_generic_programs():
+    """ANY NovaStar program with a window starts a recording (not a fixed list); services, installers, Open Nova itself and
+    look-alike names (NovaBackup, Novation, a user called NovaStar) never do."""
+    import vendortap as V
+    e = Fake()
+    procs = [
+        {'name': 'CabinetTool.exe', 'pid': 101, 'path': r'C:\Users\you\AppData\Roaming\Nova Star\CabinetTool\Bin\CabinetTool.exe', 'window': True, 'session': 1},
+        {'name': 'SmartLCT.exe', 'pid': 102, 'path': NS + r'\SmartLCT\SmartLCT.exe', 'window': True, 'session': 1},
+        {'name': 'Hidden.exe', 'pid': 103, 'path': NS + r'\Hidden\Hidden.exe', 'window': False, 'session': 1},
+        {'name': 'MarsServerProvider.exe', 'pid': 104, 'path': NS + r'\x\MarsServerProvider.exe', 'window': True, 'session': 1},
+        {'name': 'DeviceCenter.exe', 'pid': 105, 'path': NS + r'\x\DeviceCenter.exe', 'window': True, 'session': 1},
+        {'name': 'Nova.CabinetLightTool.AutoUpdater.exe', 'pid': 106, 'path': NS + r'\CabinetTool\Bin\AutoUpdater\Nova.CabinetLightTool.AutoUpdater.exe', 'window': True, 'session': 1},
+        {'name': 'unins000.exe', 'pid': 107, 'path': NS + r'\CabinetTool\unins000.exe', 'window': True, 'session': 1},
+        {'name': 'NovaBackup.exe', 'pid': 108, 'path': r'C:\Program Files\NovaBackup\NovaBackup.exe', 'window': True, 'session': 1},
+        {'name': 'Components.exe', 'pid': 109, 'path': r'C:\Program Files\Novation\Components.exe', 'window': True, 'session': 1},
+        {'name': 'python.exe', 'pid': 110, 'path': NS + r'\Open Nova\python\python.exe', 'window': True, 'session': 1},
+        {'name': 'ViPlex Express.exe', 'pid': 111, 'path': r'D:\Apps\ViPlex\ViPlex Express.exe', 'window': True, 'session': 1, 'company': "Nova | Xi'an NovaStar Tech Co.,Ltd. All Rights Reserved."},
+        {'name': 'Other.exe', 'pid': 112, 'path': r'D:\Apps\Other\Other.exe', 'window': True, 'session': 1, 'company': 'Nova'},
+        {'name': 'Svc.exe', 'pid': 113, 'path': NS + r'\x\Svc.exe', 'window': True, 'session': 0},
+        {'name': 'NoDesk.exe', 'pid': 114, 'path': NS + r'\x\NoDesk.exe', 'window': None, 'session': 1},
+        {'name': 'TestTool.exe', 'pid': 115, 'path': r'D:\Someone\TestTool.exe', 'window': True, 'session': 1},
+        {'name': 'TestTool.exe', 'pid': 116, 'path': NS + r'\CabinetTool\Bin\NovaTestTool\TestTool.exe', 'window': True, 'session': 1},
+        {'name': 'NovaLCT.exe', 'pid': 117},
+        {'name': 'whatever.exe', 'pid': os.getpid(), 'path': NS + r'\x\whatever.exe', 'window': True, 'session': 1},
+    ]
+    apps = e.apps(procs)
+    ok(apps == {'CabinetTool': [101], 'SmartLCT': [102], 'ViPlex Express': [111], 'NoDesk': [114], 'NovaStar TestTool': [116], 'NovaLCT': [117]},
+       'recording starts for CabinetTool, any NovaStar program with a window (by its folder / publisher), not for services, '
+       'updaters, uninstallers, NovaBackup, Novation, a bare "Nova" publisher, a session-0 program, Open Nova, another vendor’s TestTool: %s' % sorted(apps))
+    pn = e._pidnames(procs)
+    ok(pn.get(104) == 'MarsServerProvider' and pn.get(102) == 'SmartLCT' and pn.get(103) == 'Hidden' and pn.get(os.getpid()) == 'Open Nova' and 108 not in pn,
+       'recordings are tagged with every NovaStar program, services and windowless ones too, by name: %s' % {k: v for k, v in pn.items() if k in (102, 103, 104)})
+    hns = '\\'.join(('C:', 'Users', 'NovaStar'))   # a tester whose own home folder is called NovaStar (built from parts: no real home path in the repo)
+    ok(not V.is_nova_path(hns + r'\AppData\Local\Programs\Code\Code.exe', home=hns)
+       and V.is_nova_path(hns + r'\AppData\Roaming\Nova Star\X\X.exe', home=hns)
+       and not V.is_nova_path(r'C:\Program Files\Nova Starling\x.exe') and V.is_nova_path('/Applications/NovaStar VMP.app/Contents/MacOS/VMP'),
+       'whole words only: a user named NovaStar, "Nova Starling" don’t count; "NovaStar VMP.app" does')
+    # macOS [I]: the main executable of an .app from NovaStar (folder / bundle id), not its helpers
+    class FakeMac(Fake):
+        win, mac = False, True
+    m = FakeMac()
+    mp = [{'name': 'SmartLCT', 'pid': 1, 'path': '/Applications/NovaStar SmartLCT.app/Contents/MacOS/SmartLCT'},
+          {'name': 'ViPlex', 'pid': 2, 'path': '/Applications/ViPlex.app/Contents/MacOS/ViPlex', 'bundle': 'com.novastar.viplex'},
+          {'name': 'Helper', 'pid': 3, 'path': '/Applications/NovaStar X.app/Contents/Frameworks/H.app/Contents/MacOS/Helper'},
+          {'name': 'Components', 'pid': 4, 'path': '/Applications/Novation Components.app/Contents/MacOS/Components', 'bundle': 'com.novationmusic.components'},
+          {'name': 'Unico', 'pid': 5, 'path': '/Applications/Unico.app/Contents/MacOS/Unico'},
+          {'name': 'CabinetTool', 'pid': 6, 'path': '/Applications/CabinetTool.app/Contents/MacOS/CabinetTool'}]
+    ma = m.apps(mp)
+    ok(ma == {'SmartLCT': [1], 'ViPlex': [2], 'Unico': [5], 'CabinetTool': [6]}, 'macOS: NovaStar .apps by folder name / bundle id, not their helpers or Novation: %s' % sorted(ma))
+
+
+def t_filters():
+    """pktmon's 32 filters: the main ports, then the processors' addresses (all of their traffic), then the first H cards."""
+    f0 = N.win_filters([])
+    ok(len(f0['ports']) == 32 and not f0['ips'] and 80 not in f0['ports'] and 5201 in f0['ports'], 'no processor seen: 32 port filters, never port 80 on its own')
+    ips = ['192.168.0.%d' % i for i in range(10, 30)]
+    f = N.win_filters(['8.8.8.8', '127.0.0.1', '224.0.0.1', '192.168.0.255'] + ips)
+    ok(len(f['ports']) + len(f['ips']) == 32 and f['ips'] == ips[:N.MAX_IPS] and f['ports'] == N.FILTER_PORTS,
+       'processors seen: an address filter each (%d at most, private only), the main ports always kept' % N.MAX_IPS)
+    f1 = N.win_filters(['10.0.0.5'])
+    ok(f1['ips'] == ['10.0.0.5'] and len(f1['ports']) == 31 and 5212 in f1['ports'] and 5213 not in f1['ports'], 'one processor: one H card port filter makes room for it')
+    tcp = [('192.168.0.20', 51000, '192.168.0.10', 5201, 7), ('192.168.0.20', 51001, '192.168.0.11', 80, 7), ('192.168.0.20', 51002, '8.8.8.8', 5200, 7),
+           ('127.0.0.1', 51003, '127.0.0.1', 19100, 7), ('192.168.0.20', 51004, '192.168.0.12', 443, 7), ('192.168.0.20', 51005, '192.168.0.12', 5200, 99),
+           ('192.168.0.20', 51006, '192.168.0.20', 8001, 7)]
+    ok(N.peers_of(tcp, {7}) == ['192.168.0.10', '192.168.0.11'], 'processors from the connection table: private, on a NovaStar port, '
+       'of the NovaStar programs (not loopback, internet, 443, others, this PC): %s' % N.peers_of(tcp, {7}))
+    import netcap_worker as W
+    W.A.clear(); W.A['ranges'] = N.tcpdump_ranges()
+    mf = W.mac_filter()
+    ok('portrange 5200-5232' in mf and 'portrange 16602-16605' in mf and 'port 3800' in mf and '(tcp port 80 and (net 10.0.0.0/8' in mf and ' port 80 or' not in mf,
+       'macOS / Linux tcpdump: every NovaStar port range, port 80 to private addresses only: %s…' % mf[:90])
+    ok(W._ips(['192.168.0.10', '8.8.8.8', '127.0.0.1', '10.1.2.3; rm -rf /', 'x']) == ['192.168.0.10'] and W._ports(['5200', '0', '70000', 'a', 5200, 3800]) == [5200, 3800],
+       'the elevated worker takes only private IPv4 addresses and real port numbers from the control file')
+
+
+def t_generic_record():
+    """A NovaStar program not in any list (SmartLCT) is recorded: its processor gets an address filter (a cut with the new
+    filters, the recording goes on), files are named after it, and REPORT.md has its row with times."""
+    pm_state(running=False, log='', filters=[], calls=[], packets=PKTS, empty=EMPTY, fail_start=False)
+    env = Fake(); smart = {'name': 'SmartLCT.exe', 'pid': 5151, 'path': NS + r'\SmartLCT\SmartLCT.exe', 'window': True, 'session': 1}
+    env.procs = [smart]
+    c = N.Coordinator(env)
+    s = c.tick()
+    ok(s['state'] == 'needs-consent' and c.say == 'SmartLCT is open · not recorded yet', 'SmartLCT (no list knows it) open: "%s"' % c.say)
+    c.allow()
+    s = until(c, lambda s: s['state'] == 'recording', what='SmartLCT recording')
+    starts0 = pm_state().get('starts', 0)
+    keep, N.FILTER_GAP_S = N.FILTER_GAP_S, 0
+    try:
+        env.peerlist = ['192.168.0.10', '8.8.8.8']
+        s = until(c, lambda s: ['OpenNovaIP1', '-i', '192.168.0.10'] in pm_state()['filters'] and pm_state().get('running') and s['state'] == 'recording', 20, 'the address filter')
+        st = pm_state()
+        ok(['OpenNovaIP1', '-i', '192.168.0.10'] in st['filters'] and len(st['filters']) == 32 and not any('8.8.8.8' in x for x in st['filters'])
+           and ['OpenNova5213', '-p', '5213'] not in st['filters'] and st.get('starts', 0) > starts0 and s['state'] == 'recording',
+           'a processor seen: the recorder restarts with its address filter (32 filters, an internet address never), and goes on')
+        ok(any('192.168.0.10' in m for m in env.marks), 'the recorder marks say which processor was added')
+        n = len(pm_state()['calls']); c.tick(); c.tick()
+        ok(not any(x.startswith('filter') for x in pm_state()['calls'][n:]), 'the same processor again: no new filters')
+    finally:
+        N.FILTER_GAP_S = keep
+    st = c.status()
+    ok(st['processors'] == ['192.168.0.10'] and st['notRecorded'] == N.LOOPBACK_NOTE and 'SmartLCT' in st['programs'], 'status: processors, what isn’t recorded (loopback), the programs')
+    n0 = set(captures())
+    env.procs = []
+    s = until(c, lambda s: s['state'] == 'saved', what='SmartLCT saved')
+    new = sorted(set(captures()) - n0)
+    ok(any('SmartLCT_network' in x and x.endswith('.nwl') for x in new), 'its recording is named after it: %s' % new)
+    md = '\n'.join(N.report_md(c))
+    row = [l for l in md.splitlines() if l.startswith('| SmartLCT |')]
+    ok('| Program | Open | Recorded | Not recorded because |' in md and row and row[0].count('–') >= 2 and 'now' not in row[0],
+       'REPORT.md: a row per program with open from–to and recorded from–to: %s' % (row[:1]))
+    ok(row and 'already open when Open Nova started' in row[0] and 'not allowed yet' in row[0], 'and why not: open before Open Nova, Allow recording not clicked yet')
+    ok(N.LOOPBACK_NOTE in md and '192.168.0.10' in md and 'loopback' in md, 'REPORT.md says what is filtered and that loopback isn’t recorded')
+    c.quit()
+    t0 = time.time()
+    while c.handle.poll() is None and time.time() - t0 < 15: time.sleep(0.2)
+    c.tick()
+
+
+def t_report_reasons():
+    env = Fake(); env.uac = 'no'; c = N.Coordinator(env)
+    c.tick()
+    env.procs = [LCT]
+    c.tick(); c.allow()
+    until(c, lambda s: s['state'] == 'refused', 5, 'refused')
+    env.procs = []; c.tick()
+    md = '\n'.join(N.report_md(c))
+    row = [l for l in md.splitlines() if l.startswith('| NovaLCT |')]
+    ok(row and '| — |' in row[0] and 'answered No' in row[0] and 'already open' not in row[0], 'a refused prompt: never recorded, and why: %s' % row[:1])
+    env2 = Fake(); env2.sup = (False, 'needs Windows 10 version 2004 or newer'); env2.procs = [LCT]; c2 = N.Coordinator(env2)
+    c2.tick()
+    row = [l for l in '\n'.join(N.report_md(c2)).splitlines() if l.startswith('| NovaLCT |')]
+    ok(row and 'this computer can’t record: needs Windows 10' in row[0], 'unsupported: said so: %s' % row[:1])
 
 
 def main():
     t_decode()
+    t_generic_programs()
+    t_filters()
     t_consent_and_record()
+    t_generic_record()
+    t_report_reasons()
     t_vmp()
     t_refused()
     t_busy()

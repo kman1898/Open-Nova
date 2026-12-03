@@ -97,7 +97,7 @@ def grep(rx, allow=None, only=None):
 
 # Example addresses the code and docs use as placeholders ("an IP address like 192.168.0.10"). Never add a real device's
 # address here; the documentation ranges 192.0.2.x / 198.51.100.x / 203.0.113.x are always fine.
-PLACEHOLDERS = {'192.168.0.1', '192.168.0.10', '192.168.0.11', '192.168.0.12', '192.168.0.20', '192.168.0.255'}
+PLACEHOLDERS = {'192.168.0.0', '192.168.0.1', '192.168.0.10', '192.168.0.11', '192.168.0.12', '192.168.0.20', '192.168.0.255'}
 REAL = set()   # addresses from this computer's H login store (below): never allowed, even when they look like an example
 STORE = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~/.config'), 'OpenNova' if os.name == 'nt' else 'opennova', 'h-logins.json')
 if sys.platform == 'darwin': STORE = os.path.expanduser('~/Library/Application Support/OpenNova/h-logins.json')
@@ -138,11 +138,11 @@ else:
 
 # decompiled NovaStar code: file:line citations (LCA:11512, SC:149968, TGP:22349, DataClass:71801, UsbController.cs:60), "[C]" /
 # "[C, …]" / "[C LCA…" (= from the code), the word "decompiled", the research toolkit's path, a .NET namespace (Nova.LCT.X),
-# accessor / analyser classes, vendor .dll / .exe.config names (libusb's and Npcap's are fine), "X's code", app.asar, LCT's
+# (a NovaStar program FILE such as Nova.X.Updater.exe is fine: it is what is on disk), accessor / analyser classes, vendor .dll / .exe.config names (libusb's and Npcap's are fine), "X's code", app.asar, LCT's
 # button handlers (crystalButton_…), a quoted Class.Method (CustomTransform.GetPortNumber)
 DECOMPILED = (r'\b[A-Z][A-Za-z0-9]{1,15}:\d{3,}\b|\b(?:LCA|SC|TGP|DC|NL|HFM|S660|LSC):\s?\d+|\bS660:|\w\.cs\b(?::\d+)?'
               r'|\[C(?:\]|[,;:]\s*[A-Z]|\s+[A-Za-z]{3,})|(?i:\bdecompil\w*)|tools[\\/]+re[\\/]|\bapp\.asar\b'
-              r'|\b(?:NovaLCT|LCT|VMP|Unico|NeoController)[\'’]s (?:own )?code\b|\bNova\.[A-Z]\w*\.[A-Z]|\b[A-Z]\w*(?:Accessor|Analyser)\w*\b'
+              r'|\b(?:NovaLCT|LCT|VMP|Unico|NeoController)[\'’]s (?:own )?code\b|\bNova\.[A-Z]\w*\.[A-Z](?![\w.]*\.exe\b)|\b[A-Z]\w*(?:Accessor|Analyser)\w*\b'
               r'|\b(?!libusb|wpcap)[A-Za-z_][\w.]*\.dll\b|\b\w+\.exe\.config\b|crystalButton_\w+'
               r'|(?<![.$])\b[A-Z][a-z]\w*\.(?:Get|Set|Send|Read|Is|Has|Write|Load|Save|Convert|Update|Copy)[A-Z]\w*')   # Class.Method
 DECOMPILED_ENFORCED = True        # 2026-10-28: every citation moved to docs/CODE_SOURCES.md (private, not tracked)

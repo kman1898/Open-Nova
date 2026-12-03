@@ -99,12 +99,15 @@ When Open Nova meets a processor it doesn't know yet, it keeps a small snapshot 
 ## 5. Report a problem
 **Help ▸ Report a Problem…** (or **Report** at the top right):
 1. Write what you were doing and what went wrong.
-2. Leave the boxes ticked (project, recordings, logs, processor info, system), or untick what you don't want to share.
-   *Anonymise IP addresses* replaces your network addresses with device-A, device-B …
+2. Leave the boxes ticked (project, recordings, logs, processor info, system), or untick what you don't want to share
+   (*project* also covers your NovaStar files, *recordings* an older Open Nova folder). *Anonymise IP addresses* replaces your network addresses with device-A, device-B …
 3. **Make report** saves one file, `OpenNova-report-<version>-<date>-<model>.zip`, in your Downloads folder
-   (**Show in folder** opens it). It reads the processors (read-only) for their models and firmware first. Everything
-   goes in whole (every recording, log and capture of the last 3 days), so a long session makes a big file and can take a
-   minute.
+   (**Show in folder** opens it). It reads the processors (read-only) for their models and firmware first, and every
+   panel's own settings (calibration on/off, thermal, brightness, gamma, colour temperature …): REPORT.md says which
+   panels differ. Everything of the last 7 days goes in whole: every recording, capture and log of Open Nova, the logs of
+   NovaLCT, VMP, Unico and CabinetTool, an older Open Nova folder you used before updating, and the NovaStar files
+   (`.rcfgx`, `.ncp`, projects …) you saved on your Desktop or in Documents or Downloads. A long week makes a big file and
+   can take a few minutes.
 4. Press **Send report**: it uploads the file to our upload-only folder (nobody else there can see it), with progress.
    Nothing is uploaded until you press it. No internet? Send the file later yourself, to the address shown in the dialog.
 
@@ -125,8 +128,7 @@ macOS asks for your password once instead (untested yet).
 **Tools ▸ Vendor Apps…** has more (details: `VENDOR_CAPTURE.md`):
 - **On this computer** lists which of NovaLCT, VMP and Unico are installed and running, with versions (read-only). It goes
   into every report.
-- **Their logs:** tick **NovaStar apps' logs** in Report a problem (off unless you tick it): the last 3 days, whole,
-  passwords and keys hidden.
+- **Their logs** go into every problem report: the last 7 days, whole, passwords and keys hidden.
 - **Wireshark capture:** pick the app (or *One processor* and its IP), copy the filter, follow the steps, then
   **Add capture…** with the saved file. The next report carries it. The capture file itself goes in unchanged, so it may hold
   a login the NovaStar app sent — check before you share it if that matters to you.

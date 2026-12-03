@@ -128,6 +128,13 @@ var DRV_LCT = {
     return DRV.post('lct', '/api/hw/identify', { host: d.hw.host, port: d.hw.port, chains: chains, full: !!(o && o.full), pairs: hwPairs(d) })
       .then(function (r) { return r.ok ? drvResult(true, { cards: r.cards }) : drvResult(false, { error: r.error || 'identify failed' }); });
   },
+  // Report a problem: every panel's own settings (helper novalink.panels, read-only, tools/panels.py shape), over the
+  // chains of this session's detect, as identify. No detect from here: one without known chains broadcasts the SortCommand.
+  readPanels: function (d) {
+    var lv = hw.live[d.id]; if (!lv) return Promise.resolve(drvResult(false, { error: 'detect the cabinets first (Detect)' }));
+    var chains = lv.cards.map(function (c, i) { var ports = {}; Object.keys(c.ports || {}).forEach(function (p) { if (c.ports[p].length) ports[p] = c.ports[p].length; }); return { dst: i, ports: ports }; });
+    return DRV.post('lct', '/api/hw/panels', { host: d.hw.host, port: d.hw.port, chains: chains, pairs: hwPairs(d) });
+  },
   detect: function (d, o) {
     return DRV.post('lct', '/api/hw/detect', { host: d.hw.host, port: d.hw.port, known: o.known || null, pairs: o.pairs || [],
       cards: cardsOfDevice(d).map(function (c, i) { return { dst: i, ports: P.processors[c].ports }; }) }).then(function (r) {

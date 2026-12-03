@@ -82,9 +82,13 @@ function supGather(o) {
     // read-only read-backs, each on its own (one failing doesn't stop the others)
     var asks = [['device-info', x.deviceInfo], ['layout-on-processor', x.readLayout], ['backup-on-processor', x.readBackup]];
     if (o.identify && hw.live[d.id]) asks.push(['receiving-cards', x.identify && function (dd) { return x.identify(dd, { full: true }); }]);
+    if (x.readPanels) asks.push(['panels', x.readPanels]);   // every panel's own settings (user, 2026-12-03: "read all panels and record them")
+    // the two card-by-card walks (receiving cards, panels) go one after the other on the same processor, not side by side
+    var walk = Promise.resolve();
     asks.forEach(function (c) {
       if (!c[1]) return;
-      jobs.push(wrap(c[1].call(x, d)).then(function (r) { got[c[0]] = r; files.push({ name: base + c[0] + '.json', text: J(r) }); }));
+      var run = function () { return wrap(c[1].call(x, d)).then(function (r) { got[c[0]] = r; files.push({ name: base + c[0] + '.json', text: J(r) }); }); };
+      if (c[0] === 'receiving-cards' || c[0] === 'panels') { walk = walk.then(run); jobs.push(walk); } else jobs.push(run());
     });
   });
   return Promise.all(jobs).then(function () { return { files: files, reads: reads, when: when }; });
