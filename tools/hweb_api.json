@@ -1,0 +1,6235 @@
+{
+ "about": "The H series’ web page: every function known so far, made from what was seen on real H2 / H5, what Unico calls on an H, NovaStar’s published open interface, control protocol and user manual. Described in our own words. docs/H_WEB_API.md explains it; tools/hwebmap.py completes it from recordings.",
+ "made": "2026-12-17",
+ "confidence": {
+  "live": "seen on a real H2 / H5 (web page 2.2.0.1, October 2026)",
+  "code": "Unico calls it on the H",
+  "public": "a public program calls it on the H",
+  "twin": "published for the open interface (port 8000); the web page’s own address is expected to be the same",
+  "function": "the function is documented, its web address isn’t known"
+ },
+ "areas": [
+  "Login & users",
+  "Device",
+  "Inputs",
+  "Outputs",
+  "Screens",
+  "Layers",
+  "Presets",
+  "BKG & OSD",
+  "Colour, HDR & 3D",
+  "Audio",
+  "Multiviewer",
+  "IPC",
+  "NDI & other sources",
+  "Genlock",
+  "Backup",
+  "Settings",
+  "Monitoring & logs",
+  "Firmware"
+ ],
+ "channels": [
+  {
+   "name": "Web page",
+   "port": 80,
+   "what": "the page itself (one page, routes /Login, /Edit, /Screen, /Settings/EDID …; files under /js, /css, /img, /fonts, /video) and its calls: POST /api/<area>/<name>, JSON {deviceId: 0, …}, header token; reply {status, msg, data}, status 0 = ok",
+   "confidence": "live"
+  },
+  {
+   "name": "Page inside Unico",
+   "port": 8001,
+   "what": "Unico shows the H’s own page from here in a frame. Window messages only, {type, action, data}: to the page user-info (login, language, Unico version), clear-user-info, update-lang, update-route, screen-brightness, test-pattern, update-depth; from the page update-route, device-checking, device-upgrade, token-expired, change-delivery-mode",
+   "confidence": "code"
+  },
+  {
+   "name": "Live updates (WebSocket)",
+   "port": 8080,
+   "what": "ws://<H>:8080/ (the port is in initStatus). The browser sends a 9-byte message about every 10 seconds and gets 8 bytes back; nothing else came in the 30 seconds recorded. The open interface’s notes mention pushes for changed inputs and layer order, so other browsers’ changes probably arrive here",
+   "confidence": "live"
+  },
+  {
+   "name": "Open interface",
+   "port": 8000,
+   "what": "POST /open/api/<area>/<name> with {body, sign, pId, timeStamp}; sign = base64 of an MD5, optional DES. 7 of the 25 web page calls seen so far are in it, each with the same area and name; the other 18 aren’t",
+   "confidence": "published"
+  },
+  {
+   "name": "Monitoring settings",
+   "port": 7999,
+   "what": "on the MVR card’s own address: ws://<MVR card>:7999/configVideo gives the streams: outputs (echoStream) and inputs (mvrStream with rows × columns, smooth or high definition)",
+   "confidence": "published"
+  },
+  {
+   "name": "Monitoring pictures",
+   "port": 8000,
+   "what": "on the MVR card’s own address: FLV over WebSocket (/echo/stream.live.flv, /mvr/stream<n>.live.flv), and RTSP on 8002 / 8021. The page brings its own decoder (/video/ffmpeg.js)",
+   "confidence": "published"
+  },
+  {
+   "name": "Control protocol",
+   "port": 6000,
+   "what": "UDP 6000 / TCP 7000 / RS232: [{\"cmd\": \"W0605\", …}] NovaStar’s own manual says to copy a command’s fields from the web page’s calls in the browser, so they should be the same",
+   "confidence": "published"
+  }
+ ],
+ "screens": [
+  {
+   "name": "Login",
+   "route": "/Login",
+   "what": "User name, password, Forgot password (code from NovaStar, then a new password), language. After a pause or a refused token the page comes back here.",
+   "safe": true
+  },
+  {
+   "name": "Screen configuration",
+   "route": "/Screen",
+   "what": "Screens as tabs; New screen (name, rows × columns, drag output connectors into the grid, 4K sending card outputs, unused ones highlighted); output crop; Locate; Clear; Save. Side pane: Basic info (name, rows / columns, 3D), Test pattern (pattern, spacing, speed, brightness), Color (standard / document / conference / video, eye saver, contrast, brightness, saturation, hue, colour temperature, gamma), HDR. The same per output connector.",
+   "safe": true
+  },
+  {
+   "name": "Programming",
+   "route": "/Edit",
+   "what": "The main show page. Left: Input Signal (groups, crops, logos, IPC, NDI, mosaics, fusion sources, playlists), Preset, Preset playback. Centre: the screen with its layers (drag, size, X / Y / width / height, order, flip, lock, freeze, sound), zoom, fit. Top: Layout, Clear, Live / Pre-Edit, undo, FTB, FRZ, lock, brightness, sound, Save preset. Bottom or side: BKG and OSD (text, image).",
+   "safe": true
+  },
+  {
+   "name": "Multiviewer",
+   "route": "/MultiViewer",
+   "what": "Screens and inputs dragged into the windows of the MVR card; layouts, own layouts, full screen, clear; name and border of each window. Only the monitoring output changes.",
+   "safe": true,
+   "routeExpected": true
+  },
+  {
+   "name": "Device",
+   "route": "/Device",
+   "what": "The back of the H with every card and connector (connected / not / unavailable), fans, power, temperature, Self-test. Per card: type, serial, versions, connector status, colour depth, limited to full range, HDMI or DP, single / dual link, network ports of IPC and MVR cards.",
+   "safe": true,
+   "routeExpected": true
+  },
+  {
+   "name": "Settings ▸ EDID management",
+   "route": "/Settings/EDID",
+   "what": "Input and output resolution: standard list, own width / height / rate, full timing, import and export of EDID files, several connectors at once.",
+   "safe": true
+  },
+  {
+   "name": "Settings ▸ IPC management",
+   "route": "",
+   "what": "IPC cards, cameras (GB28181, RTSP, ONVIF; one, many, or by scan), groups, channels, mosaics 1 × 1 to 4 × 4.",
+   "safe": true
+  },
+  {
+   "name": "Settings ▸ NDI",
+   "route": "",
+   "what": "NDI sources (the page reads them; where they are set up is to be seen).",
+   "safe": true
+  },
+  {
+   "name": "Settings ▸ User management",
+   "route": "",
+   "what": "Users, password, phone, e-mail, valid or not, allowed functions (64 in the permission list).",
+   "safe": true
+  },
+  {
+   "name": "Settings ▸ Backup management",
+   "route": "",
+   "what": "Export and import of the whole configuration; main and backup H.",
+   "safe": true
+  },
+  {
+   "name": "Settings ▸ Communication settings",
+   "route": "",
+   "what": "IP address (automatic or by hand), DNS, serial port.",
+   "safe": true
+  },
+  {
+   "name": "Settings ▸ OpenAPI management",
+   "route": "",
+   "what": "Access keys (pId, secret) for the open interface on port 8000, encryption on or off.",
+   "safe": true
+  },
+  {
+   "name": "Settings ▸ Other settings",
+   "route": "",
+   "what": "Performance (layer pictures while editing), genlock, preset transition (cut / fade, time), show preset IDs and screen IDs.",
+   "safe": true
+  },
+  {
+   "name": "Settings ▸ Logs",
+   "route": "",
+   "what": "The operation log.",
+   "safe": true
+  },
+  {
+   "name": "Settings ▸ About us",
+   "route": "",
+   "what": "Versions, licence, own branding (logo, background, languages), Download log.",
+   "safe": true
+  },
+  {
+   "name": "Settings ▸ Help",
+   "route": "",
+   "what": "Manuals and videos on the H itself.",
+   "safe": true
+  },
+  {
+   "name": "Settings ▸ Firmware update",
+   "route": "",
+   "what": "Upload a package, all cards or chosen ones, Check version.",
+   "safe": false
+  },
+  {
+   "name": "Settings ▸ Reset",
+   "route": "",
+   "what": "Restart; factory reset: everything, all but the IP, all but IP and EDID.",
+   "safe": false
+  }
+ ],
+ "status": {
+  "0": "ok",
+  "1": "failed (also: not logged in / token refused)",
+  "10": "the licence has run out",
+  "82": "the H didn’t answer in time",
+  "101": "no such user",
+  "102": "wrong password",
+  "103": "user switched off",
+  "119": "code no longer valid (forgotten password)",
+  "120": "wrong code (forgotten password)",
+  "304": "output in use",
+  "308": "output over its capacity",
+  "404": "no such screen",
+  "411": "a preset playlist is running",
+  "412": "OSD over the limit",
+  "415": "screen over its resources"
+ },
+ "endpoints": [
+  {
+   "area": "Login & users",
+   "name": "Log in",
+   "path": "/api/user/login",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Login",
+   "note": "username and password each DES-ECB / PKCS7 with the page's fixed key, base64. status 101 = no such user, 102 = wrong password. The reply's token goes into the \"token\" header of every later call; userFuncs lists the functions this user may use (code 1 Screen, 2 Programming, 3 Multiviewer, 4 Device, 5 Settings, 50 Logs, …)",
+   "confidence": "live",
+   "req": {
+    "username": "str",
+    "password": "str",
+    "verifyId": "str",
+    "verifyCode": "str",
+    "deviceId": "int"
+   },
+   "rep": {
+    "token": "str",
+    "userId": "int",
+    "userName": "str",
+    "roleId": "int",
+    "isAdmin": "int",
+    "email": "str",
+    "status": "int",
+    "type": "int",
+    "versionType": "int",
+    "deviceId": "int",
+    "userFuncs": [
+     {
+      "id": "int",
+      "code": "int",
+      "parent_id": "int",
+      "level": "int",
+      "name": "str",
+      "active": "int",
+      "type": "int",
+      "sort": "int",
+      "endPoint": "str"
+     }
+    ]
+   }
+  },
+  {
+   "area": "Login & users",
+   "name": "Log out",
+   "path": "/api/user/logout",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "User name (top right) ▸ Log out",
+   "confidence": "code",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "Login & users",
+   "name": "Read the list of functions a user can be allowed",
+   "path": "/api/role/menu/data/all",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ User management",
+   "note": "also read right after login",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "Login & users",
+   "name": "Read the password rules",
+   "path": "/api/security/pwdRule",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "any page after login; Settings ▸ User management",
+   "note": "mode, pwdLength, pwdRule",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "mode": "int",
+    "pwdLength": "obj",
+    "pwdRule": "obj"
+   }
+  },
+  {
+   "area": "Login & users",
+   "name": "Change your password",
+   "path": "/api/user/updatePwd",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "User name (top right) ▸ Change password",
+   "note": "oldPwd / newPwd in the login's DES form, userId",
+   "confidence": "code",
+   "req": {
+    "deviceId": "int",
+    "userId": "int",
+    "oldPwd": "str",
+    "newPwd": "str"
+   }
+  },
+  {
+   "area": "Login & users",
+   "name": "Check the code for a forgotten password",
+   "path": "/api/device/checkAuthCode",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Login ▸ Forgot password",
+   "note": "authCode -> idCode; status 120 = wrong code, 119 = code no longer valid",
+   "confidence": "code",
+   "req": {
+    "deviceId": "int",
+    "authCode": "str"
+   },
+   "rep": {
+    "idCode": "str"
+   }
+  },
+  {
+   "area": "Login & users",
+   "name": "Set a new password with that code",
+   "path": "/api/user/forgetSetPwd",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Login ▸ Forgot password",
+   "note": "sets a password without the old one",
+   "confidence": "code",
+   "req": {
+    "deviceId": "int",
+    "idCode": "str",
+    "password": "str"
+   }
+  },
+  {
+   "area": "Login & users",
+   "name": "List users",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ User management",
+   "match": "/(user|role)/.*(list|all)$",
+   "confidence": "function"
+  },
+  {
+   "area": "Login & users",
+   "name": "Add a user",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ User management ▸ Add",
+   "note": "user name, password, phone, e-mail, valid or not, allowed functions",
+   "match": "/user/.*(add|create|new)",
+   "confidence": "function"
+  },
+  {
+   "area": "Login & users",
+   "name": "Edit a user and what they may do",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ User management ▸ Edit",
+   "match": "/(user|role)/.*(edit|update(?!pwd)|write|modify)",
+   "confidence": "function"
+  },
+  {
+   "area": "Login & users",
+   "name": "Delete a user",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ User management ▸ Delete",
+   "match": "/user/.*(del|remove)",
+   "confidence": "function"
+  },
+  {
+   "area": "Device",
+   "name": "Read model, versions and start-up progress",
+   "path": "/api/main/initStatus",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Login; every page",
+   "note": "mainModelId, hwVersion, softwareVersion, initStatus, initDetail.rate (% while the H starts), port = the WebSocket's port (8080), is_https, backup (main / backup H), nomarkMode (own logo / languages)",
+   "cmd": "R0118",
+   "confidence": "live",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "mainModelId": "int",
+    "hwVersion": "str",
+    "softwareVersion": "str",
+    "initStatus": "int",
+    "initDetail": {
+     "deviceId": "int",
+     "process": "int",
+     "rate": "int",
+     "slotList": []
+    },
+    "is_https": "int",
+    "port": "int",
+    "languageMode": "int",
+    "backup": {
+     "mainDevIp": "str",
+     "backupDevIp": "str",
+     "syncCtrlEnable": "int",
+     "dataSyncStatus": "int",
+     "isDevLimited": "int",
+     "cmdSn": "int",
+     "deviceId": "int"
+    },
+    "nomarkMode": {
+     "nomarkMode": "int",
+     "bkg": "str",
+     "icon": "str",
+     "logo": "str",
+     "userHostname": "str",
+     "userMac": "str",
+     "customList": [],
+     "deviceId": "int",
+     "langList": [
+      {
+       "id": "int",
+       "langName": "str",
+       "displayName": "str",
+       "enable": "int",
+       "supported": "int"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "area": "Device",
+   "name": "Read the software version",
+   "path": "/api/main/softwareVersion",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "every page; Settings ▸ About us",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "deviceId": "int",
+    "innerVersion": "str",
+    "version": "str"
+   }
+  },
+  {
+   "area": "Device",
+   "name": "Read the whole device: slots, cards, connectors, fans, power, temperature",
+   "path": "/api/device/readDetail",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Device",
+   "note": "slots, cards, sending card port links, backup state, voltages, genlock, USB",
+   "cmd": "R0100",
+   "confidence": "twin",
+   "open": true,
+   "rep": {
+    "MAC": "str",
+    "cpuStatus": "int",
+    "dataVersion": "int",
+    "deviceId": "int",
+    "deviceSpecs": {
+     "inputCardNumMax": "int",
+     "outputCardNumMax": "int"
+    },
+    "deviceType": "int",
+    "deviceWorkMode": "int",
+    "ethernetStatus": "int",
+    "extSignal": "int",
+    "fanList": [
+     {
+      "fanId": "int",
+      "status": "int"
+     }
+    ],
+    "genlock": {
+     "deviceId": "int",
+     "enable": "int",
+     "extSignal": "int",
+     "inputId": "int",
+     "type": "int"
+    },
+    "memStatus": "int",
+    "memory": "int",
+    "modelId": "int",
+    "name": "str",
+    "network": {
+     "dhcp": "int",
+     "dns": {
+      "enable": "int",
+      "firstDNS": {
+       "dns0": "int",
+       "dns1": "int",
+       "dns2": "int",
+       "dns3": "int"
+      },
+      "secondDNS": {
+       "dns0": "int",
+       "dns1": "int",
+       "dns2": "int",
+       "dns3": "int"
+      }
+     },
+     "gateway": {
+      "gateway0": "int",
+      "gateway1": "int",
+      "gateway2": "int",
+      "gateway3": "int"
+     },
+     "ip": {
+      "ip0": "int",
+      "ip1": "int",
+      "ip2": "int",
+      "ip3": "int"
+     },
+     "subnetMask": {
+      "subnetMask0": "int",
+      "subnetMask1": "int",
+      "subnetMask2": "int",
+      "subnetMask3": "int"
+     }
+    },
+    "powerList": [
+     {
+      "iSignal": "int",
+      "powerId": "int"
+     }
+    ],
+    "protoVersion": "str",
+    "slotList": [
+     {
+      "HDEnable": "int",
+      "SenderColorDepth": "int",
+      "capacitySwitchEnable": "int",
+      "cardCategory": "int",
+      "cardMode": "int",
+      "cardType": "int",
+      "dynamicSubpixelMode": "int",
+      "ethdistance": "int",
+      "fecConfig": {
+       "enable": "int"
+      },
+      "funcCode": "int",
+      "functions": {
+       "id0": {
+        "functionType": "int",
+        "isUsed": "int"
+       },
+       "id1": {
+        "functionType": "int",
+        "isUsed": "int"
+       }
+      },
+      "general": {
+       "colorDepth": "int",
+       "colorSpace": "int",
+       "sampleRate": "int"
+      },
+      "interfaces": [
+       {
+        "functionType": "int",
+        "iSignal": "int",
+        "interfaceId": "int",
+        "interfaceType": "int",
+        "isUsed": "int",
+        "audioInterface": {
+         "audioSrc": "int",
+         "linkStatus": "int",
+         "withAudioInterface": "int"
+        },
+        "intfCapacity": "int",
+        "isSupportAudio": "int",
+        "outputMode": "int",
+        "overLoadState": "int"
+       }
+      ],
+      "isSubcardSupportDynamicSubpixel": "int",
+      "lowdelayDisable": "int",
+      "modelId": "int",
+      "mosaicMode": "int",
+      "mosaicModeIndependentInterface": "int",
+      "mosaicModeIndependentSrcCap": "int",
+      "nmosConfig": {
+       "dnsSdDomainName": "str",
+       "dnsSdServerIp": "str",
+       "registerMode": "int",
+       "staticRegisterIp": "str",
+       "staticRegisterPort": "int"
+      },
+      "ptpConfig": {
+       "delayInterval": "int",
+       "enable": "int",
+       "masterSlave": "int",
+       "notifyMessageInterval": "int",
+       "region": "int",
+       "syncMessageInterval": "int"
+      },
+      "resolution": {
+       "direction": "int",
+       "height": "int",
+       "isInterlace": "int",
+       "outputCount": "int",
+       "refresh": "int",
+       "width": "int"
+      },
+      "slotId": "int",
+      "sn": "str",
+      "st2110CardMode": "int",
+      "status": "int",
+      "workStatus": "int",
+      "lightstatus": {
+       "link0": "int",
+       "link1": "int",
+       "link2": "int",
+       "link3": "int",
+       "link4": "int",
+       "link5": "int",
+       "link6": "int",
+       "link7": "int"
+      },
+      "linkstatus": {
+       "link0": "int",
+       "link1": "int",
+       "link10": "int",
+       "link11": "int",
+       "link12": "int",
+       "link13": "int",
+       "link14": "int",
+       "link15": "int",
+       "link16": "int",
+       "link17": "int",
+       "link18": "int",
+       "link19": "int",
+       "link2": "int",
+       "link20": "int",
+       "link21": "int",
+       "link22": "int",
+       "link23": "int",
+       "link24": "int",
+       "link25": "int",
+       "link26": "int",
+       "link27": "int",
+       "link28": "int",
+       "link29": "int",
+       "link3": "int",
+       "link30": "int",
+       "link31": "int",
+       "link32": "int",
+       "link33": "int",
+       "link34": "int",
+       "link35": "int",
+       "link36": "int",
+       "link37": "int",
+       "link38": "int",
+       "link39": "int",
+       "link4": "int",
+       "link40": "int",
+       "link41": "int",
+       "link42": "int",
+       "link43": "int",
+       "link44": "int",
+       "link45": "int",
+       "link46": "int",
+       "link47": "int",
+       "link48": "int",
+       "link49": "int",
+       "link5": "int",
+       "link50": "int",
+       "link51": "int",
+       "link52": "int",
+       "link53": "int",
+       "link54": "int",
+       "link55": "int",
+       "link56": "int",
+       "link57": "int",
+       "link58": "int",
+       "link59": "int",
+       "link6": "int",
+       "link60": "int",
+       "link61": "int",
+       "link62": "int",
+       "link63": "int",
+       "link64": "int",
+       "link65": "int",
+       "link66": "int",
+       "link67": "int",
+       "link68": "int",
+       "link69": "int",
+       "link7": "int",
+       "link70": "int",
+       "link71": "int",
+       "link72": "int",
+       "link73": "int",
+       "link74": "int",
+       "link75": "int",
+       "link76": "int",
+       "link77": "int",
+       "link78": "int",
+       "link79": "int",
+       "link8": "int",
+       "link9": "int"
+      },
+      "senderInterfaceStatus": [
+       {
+        "id": "int",
+        "slaveStatus": "int",
+        "status": "int",
+        "subsetStatus": [
+         {
+          "id": "int",
+          "status": "int",
+          "type": "int"
+         }
+        ],
+        "type": "int"
+       }
+      ]
+     }
+    ],
+    "sn": "str",
+    "status": "int",
+    "temp": "int",
+    "usbStatus": [
+     {
+      "status": "int",
+      "usbId": "int"
+     }
+    ],
+    "volt": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Device",
+   "name": "Read each card's type, serial and versions",
+   "path": "/api/device/readCardVersion",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Device ▸ a card; Settings ▸ Firmware update ▸ Check version",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "auxcard": {
+     "FPGA": {
+      "brief": "str",
+      "code": "int",
+      "filename": "str",
+      "internalver": "str",
+      "version": "str"
+     },
+     "MCU": {
+      "brief": "str",
+      "code": "int",
+      "filename": "str",
+      "internalver": "str",
+      "version": "str"
+     },
+     "brief": "str",
+     "folderPath": "str",
+     "hardver": "str",
+     "modelId": "int",
+     "sn": "str",
+     "version": "str"
+    },
+    "brief": "str",
+    "deviceId": "int",
+    "inputCard": [
+     {
+      "FPGA": {
+       "brief": "str",
+       "chipBrief": "str",
+       "code": "int",
+       "filename": "str",
+       "funcBrief": "str",
+       "internalver": "str",
+       "version": "str"
+      },
+      "MCU": {
+       "brief": "str",
+       "chipBrief": "str",
+       "code": "int",
+       "filename": "str",
+       "funcBrief": "str",
+       "internalver": "str",
+       "version": "str"
+      },
+      "brief": "str",
+      "folderPath": "str",
+      "hardver": "str",
+      "modelId": "int",
+      "slotId": "int",
+      "sn": "str",
+      "version": "str"
+     }
+    ],
+    "mainControl": {
+     "ARM": {
+      "brief": "str",
+      "code": "int",
+      "filename": "str",
+      "internalver": "str",
+      "version": "str"
+     },
+     "FPGA": {
+      "brief": "str",
+      "code": "int",
+      "filename": "str",
+      "internalver": "str",
+      "version": "str"
+     },
+     "brief": "str",
+     "folderPath": "str",
+     "hardver": "str",
+     "modelId": "int",
+     "sn": "str",
+     "version": "str"
+    },
+    "outputCard": [
+     {
+      "FPGA": {
+       "brief": "str",
+       "code": "int",
+       "filename": "str",
+       "internalver": "str",
+       "version": "str"
+      },
+      "MCU": {
+       "brief": "str",
+       "code": "int",
+       "filename": "str",
+       "internalver": "str",
+       "version": "str"
+      },
+      "brief": "str",
+      "dynamicSubPixeEnable": "int",
+      "folderPath": "str",
+      "funcCode": "int",
+      "funcs": [
+       {
+        "code": "int",
+        "filename": "str",
+        "funcEnable": "int",
+        "type": "int"
+       }
+      ],
+      "hardver": "str",
+      "modelId": "int",
+      "rotateEnable": "int",
+      "slotId": "int",
+      "sn": "str",
+      "version": "str"
+     }
+    ],
+    "version": "str"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Device",
+   "name": "Read the page's switches",
+   "path": "/api/device/readConf",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming; Screen configuration",
+   "note": "which parts of the page to show: IPC / NDI / mosaic counts, audio card, MVR card, NTP, preset transition, show preset / screen IDs",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int",
+    "refreshHefengJwt": "int"
+   },
+   "rep": {
+    "dataCount": {
+     "ipcCount": "int",
+     "ipcMontageCount": "int",
+     "ndiCount": "int",
+     "fusionSourceCount": "int"
+    },
+    "fusionSourceIPIsShow": "int",
+    "ipcIpEnable": {
+     "is_displayed": "int"
+    },
+    "ipcStreamRule": {
+     "deviceId": "int",
+     "subPriority": "int"
+    },
+    "isAudioCard": "int",
+    "mvrCardOnline": "int",
+    "languageMode": "int",
+    "ntpEnable": "int",
+    "presetEffect": {
+     "deviceId": "int",
+     "effectEnable": "int",
+     "effectTime": "num"
+    },
+    "presetIdEnable": "int",
+    "screenIdEnable": "int",
+    "bingMapSecretKey": "str"
+   }
+  },
+  {
+   "area": "Device",
+   "name": "Read the shared lists: fonts, layer layouts, audio",
+   "path": "/api/device/readCommonList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Layout; OSD",
+   "note": "fontList, templateList (standard and own layer layouts), audioList, cmdList",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "audioList": [],
+    "cmdList": [],
+    "fontList": [
+     {
+      "id": "int",
+      "name": "str",
+      "path": "str",
+      "type": "int",
+      "isUsed": "int",
+      "languageFontType": "int"
+     }
+    ],
+    "templateList": {
+     "customerTemplateList": [],
+     "standardTemplateList": [
+      {
+       "id": "int",
+       "type": "int",
+       "row": "int",
+       "col": "int",
+       "margin": {
+        "left": "int",
+        "top": "int",
+        "right": "int",
+        "bottom": "int"
+       },
+       "data": [
+        {
+         "id": "int",
+         "x": "int",
+         "y": "int",
+         "width": "int",
+         "height": "int"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "area": "Device",
+   "name": "Read one slot's card",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Device ▸ a card",
+   "cmd": "R0102",
+   "match": "/device/.*slot",
+   "confidence": "function"
+  },
+  {
+   "area": "Device",
+   "name": "Read one connector",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Device ▸ a card ▸ Connector status",
+   "cmd": "R0103",
+   "match": "/device/.*interface.*",
+   "confidence": "function"
+  },
+  {
+   "area": "Device",
+   "name": "Read receiving cards (voltage, temperature)",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Device ▸ a sending card",
+   "cmd": "R0155",
+   "match": "/(device|monitor)/.*(receiv|rvcard|rcv)",
+   "confidence": "function"
+  },
+  {
+   "area": "Device",
+   "name": "Self-test",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Device ▸ Self-test",
+   "match": "/device/.*(self|diagnos|check(?!auth))",
+   "confidence": "function"
+  },
+  {
+   "area": "Device",
+   "name": "Choose HDMI or DP on an input card",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Device ▸ an input card ▸ Connector settings",
+   "note": "2 HDMI 2.0, 3 DP 1.2, 4 HDMI 2.1, 5 DP 1.4, 255 off; both connectors are set together",
+   "cmd": "W0106",
+   "match": "/(device|input)/.*(functiontype|hdmi|switchinterface|interfacemode)",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "slotId": "int",
+    "interfaces": [
+     {
+      "interfaceId": "int",
+      "functionType": "int"
+     }
+    ]
+   }
+  },
+  {
+   "area": "Device",
+   "name": "Set single or dual link",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Device ▸ an input card ▸ Connector settings",
+   "match": "/(device|input)/.*(dual|link(?!status)|capacity)",
+   "confidence": "function"
+  },
+  {
+   "area": "Device",
+   "name": "Expand limited to full range",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Device ▸ an input card ▸ Connector status",
+   "match": "/(device|input)/.*(range|limited)",
+   "confidence": "function"
+  },
+  {
+   "area": "Device",
+   "name": "Set an output card's bit depth",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Device ▸ an output card ▸ Connector status",
+   "note": "0 8-bit, 1 10-bit, 2 12-bit, 3 16-bit",
+   "match": "/(device|output)/.*(depth)",
+   "confidence": "function"
+  },
+  {
+   "area": "Device",
+   "name": "Set a sending card's port mode (backup / copy / independent)",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Device ▸ an output card",
+   "note": "cardMode 0 backup, 1 copy, 2 independent; can take the picture off ports",
+   "match": "/(device|output)/.*(cardmode|workmode|fiber|opt)",
+   "confidence": "function"
+  },
+  {
+   "area": "Device",
+   "name": "Set the ST 2110 card to 1 × 4K or 4 × HD",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Device ▸ an input card",
+   "note": "st2110CardMode 0 = 1 × 4K, 1 = 4 × Full HD",
+   "cmd": "W0102",
+   "match": "/(device|input)/.*2110",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "slotId": "int",
+    "st2110CardMode": "int"
+   }
+  },
+  {
+   "area": "Device",
+   "name": "Read whether the H sleeps",
+   "path": "/api/device/sleepWeakRead",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Device",
+   "note": "firmware 2.3 and later",
+   "cmd": "R0145",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "sleep": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Device",
+   "name": "Put the H to sleep or wake it",
+   "path": "/api/device/sleepWeakWrite",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Device",
+   "note": "only meant for a backup H; firmware 2.3 and later",
+   "cmd": "W0145",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "sleep": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Read the inputs (signal, resolution, colour format)",
+   "path": "/api/input/readList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal",
+   "note": "colorDepth 0 8-bit, 1 10-bit, 2 12-bit, 3 16-bit; colorSpace 0 RGB, 1 YCbCr; sampleRate 0 4:4:4, 1 4:2:2, 2 4:2:0",
+   "cmd": "R0206",
+   "confidence": "live",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "inputs": [
+     {
+      "audioInterface": {
+       "audioSrc": "int",
+       "linkStatus": "int",
+       "withAudioInterface": "int"
+      },
+      "backup": {
+       "cropId": "int",
+       "enable": "int",
+       "inputId": "int",
+       "type": "int"
+      },
+      "crops": [
+       "str"
+      ],
+      "defaultName": "str",
+      "general": {
+       "HDCPEncryted": "int",
+       "channelNum": "int",
+       "colorDepth": "int",
+       "colorGamut": "int",
+       "colorRange": "int",
+       "colorSpace": "int",
+       "connectCapacity": "int",
+       "cscMode": "int",
+       "defaultName": "str",
+       "dynamicRange": "int",
+       "name": "str",
+       "sampleRate": "int"
+      },
+      "inputId": "int",
+      "interfaceId": "int",
+      "interfaceType": "int",
+      "isSupportAudio": "int",
+      "isUsed": "int",
+      "macCompatibility": "int",
+      "mismatchState": "int",
+      "modelId": "int",
+      "mosaicMode": "int",
+      "name": "str",
+      "online": "int",
+      "overLoadState": "int",
+      "resolution": {
+       "height": "int",
+       "isInterlace": "int",
+       "refresh": "int",
+       "width": "int"
+      },
+      "reverseControl": {
+       "ip": "str",
+       "port": "int"
+      },
+      "slotId": "int",
+      "sourceType": "int",
+      "timing": {
+       "horizontal": {
+        "addrTime": "int",
+        "frontPorch": "int",
+        "sync": "int",
+        "syncPolarity": "int",
+        "totalTime": "int"
+       },
+       "refreshRate": "int",
+       "templateId": "int",
+       "templateOperationType": "int",
+       "vertical": {
+        "addrTime": "int",
+        "frontPorch": "int",
+        "sync": "int",
+        "syncPolarity": "int",
+        "totalTime": "int"
+       }
+      }
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Read all inputs with their crops",
+   "path": "/api/input/readAllList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ EDID management; Programming",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "Inputs",
+   "name": "Read one input",
+   "path": "/api/input/readDetail",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal ▸ …",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "inputId": "int"
+   },
+   "rep": {
+    "crops": [
+     "str"
+    ],
+    "deviceId": "int",
+    "general": {
+     "HDCPEncryted": "int",
+     "channelNum": "int",
+     "colorDepth": "int",
+     "colorGamut": "int",
+     "colorRange": "int",
+     "colorSpace": "int",
+     "connectCapacity": "int",
+     "cscMode": "int",
+     "defaultName": "str",
+     "dynamicRange": "int",
+     "name": "str",
+     "sampleRate": "int"
+    },
+    "iSignal": "int",
+    "inputId": "int",
+    "interfaceId": "int",
+    "interfaceType": "int",
+    "resolution": {
+     "height": "int",
+     "isInterlace": "int",
+     "refresh": "int",
+     "width": "int"
+    },
+    "slotId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Rename an input",
+   "path": "/api/input/rename",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal ▸ … ▸ Rename",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "inputId": "int",
+    "name": "str"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Read the input groups",
+   "path": "/api/input/groupList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "Inputs",
+   "name": "Make an input group",
+   "path": "/api/input/groupCreate",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal ▸ Group",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "inputGroupName": "str",
+    "inputs": [
+     {
+      "inputId": "int",
+      "zorder": "int",
+      "cropId": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Change an input group",
+   "path": "/api/input/groupUpdate",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal ▸ Group",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "inputGroupId": "int",
+    "inputGroupName": "str",
+    "inputs": [
+     {
+      "inputId": "int",
+      "cropId": "int",
+      "zorder": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Sort the input groups",
+   "path": "/api/input/groupOrder",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "groups": [
+     {
+      "inputGroupId": "int",
+      "inputGroupName": "str",
+      "zorder": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Delete an input group",
+   "path": "/api/input/groupDelete",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Programming ▸ Input Signal",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "inputGroupId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Take an input out of a group",
+   "path": "/api/input/groupNodeDelete",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Programming ▸ Input Signal",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "inputGroupId": "int",
+    "inputId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Crop an input (a new source)",
+   "path": "/api/input/writeCrop",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal ▸ … ▸ Input crop",
+   "cmd": "W0207",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "inputId": "int",
+    "name": "str",
+    "width": "int",
+    "height": "int",
+    "x": "int",
+    "y": "int"
+   },
+   "rep": {
+    "id": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Change a crop",
+   "path": "/api/input/updateCrop",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal ▸ a crop ▸ …",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "inputId": "int",
+    "name": "str",
+    "cropId": "int",
+    "width": "int",
+    "heigth": "int",
+    "x": "int",
+    "y": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Delete a crop",
+   "path": "/api/input/deleteCrop",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Programming ▸ Input Signal ▸ a crop ▸ …",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "inputId": "int",
+    "cropId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Set an input's resolution (EDID)",
+   "path": "/api/input/writeResolution",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ EDID management ▸ Input",
+   "note": "the source re-detects: its picture drops for a moment",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "inputId": "int",
+    "refreshRate": "int",
+    "width": "int",
+    "height": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Set an input's full timing (EDID)",
+   "path": "/api/input/writeTiming",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ EDID management ▸ Input ▸ Advanced",
+   "note": "the source re-detects: its picture drops for a moment",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "horizontal": {
+     "addrTime": "int",
+     "frontPorch": "int",
+     "sync": "int",
+     "syncPolarity": "int",
+     "totalTime": "int"
+    },
+    "vertical": {
+     "addrTime": "int",
+     "frontPorch": "int",
+     "sync": "int",
+     "syncPolarity": "int",
+     "totalTime": "int"
+    },
+    "refreshRate": "int",
+    "inputId": "int",
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Load an EDID file",
+   "path": "/api/input/importEDID",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ EDID management ▸ Input ▸ Import",
+   "note": "the file goes as base64",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "inputId": "int",
+    "file": "str",
+    "fileName": "str"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Save an EDID file",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ EDID management ▸ Export",
+   "match": "/(input|output|edid)/.*(export|download).*",
+   "confidence": "function"
+  },
+  {
+   "area": "Inputs",
+   "name": "Put a name or logo on an input",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal ▸ … ▸ Set logo",
+   "note": "text (font, size, colour, background) or a picture up to 512 × 64",
+   "match": "/input/.*(logo|osd|mark)",
+   "confidence": "function"
+  },
+  {
+   "area": "Inputs",
+   "name": "Read the source playlists",
+   "path": "/api/input/readSourceList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal",
+   "note": "sources that change by themselves; IPC sources only",
+   "confidence": "live",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "sources": [
+     {
+      "ctrl": "obj",
+      "sourceName": "str",
+      "subList": [
+       {
+        "ip": "str",
+        "sourceName": "str",
+        "zorder": "int"
+       }
+      ]
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Make a source playlist",
+   "path": "/api/input/createSource",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal",
+   "note": "at least two IPC sources (type 6)",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "sourceType": "int",
+    "sourceName": "str",
+    "subList": [
+     {
+      "sourceId": "int",
+      "sourceName": "str",
+      "sourceType": "int",
+      "connectCapacity": "int",
+      "time": "int",
+      "ip": "str",
+      "usedType": "int",
+      "decodeCapacity": "int",
+      "zorder": "int",
+      "isOnline": "int"
+     }
+    ],
+    "ctrl": {
+     "pullEnable": "int",
+     "zorder": "int"
+    },
+    "isUsed": "int",
+    "deviceId": "int"
+   },
+   "rep": {
+    "id": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Change a source playlist",
+   "path": "/api/input/updateSource",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "sourceType": "int",
+    "sourceName": "str",
+    "subList": [
+     {
+      "connectCapacity": "int",
+      "decodeCapacity": "int",
+      "ip": "str",
+      "isOnline": "int",
+      "sourceId": "int",
+      "sourceName": "str",
+      "sourceType": "int",
+      "time": "int",
+      "usedType": "int",
+      "zorder": "int"
+     }
+    ],
+    "sourceId": "int",
+    "isUsed": "int",
+    "ctrl": {
+     "pullEnable": "int",
+     "zorder": "int"
+    },
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Start or stop a source playlist",
+   "path": "/api/input/enableSource",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "ctrl": [
+     "obj"
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Inputs",
+   "name": "Delete a source playlist",
+   "path": "/api/input/deleteSource",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Programming ▸ Input Signal",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "sourceIdList": [
+     "str"
+    ],
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Outputs",
+   "name": "Read every output connector",
+   "path": "/api/output/readAllList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Screen configuration; Settings ▸ EDID management ▸ Output",
+   "note": "cardCategory 1 LED sending card, 7 HDMI; slot, connector, size, timing, colour, test pattern, isUsed",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": [
+    {
+     "outputId": "int",
+     "slotId": "int",
+     "interfaceId": "int",
+     "interfaceType": "int",
+     "modelId": "int",
+     "cardCategory": "int",
+     "cardMode": "int",
+     "name": "str",
+     "isUsed": "int",
+     "usedType": "int",
+     "iSignal": "int",
+     "connectCapacity": "int",
+     "funcCode": "int",
+     "functionType": "int",
+     "freeze": "int",
+     "ftb": "int",
+     "presetPoll": "int",
+     "isEDIDSetting": "int",
+     "isSubcardSupportDynamicSubpixel": "int",
+     "dynamicSubpixelMode": "int",
+     "gamma": {
+      "gamma": "num"
+     },
+     "general": {
+      "name": "str",
+      "colorDepth": "int",
+      "colorSpace": "int",
+      "sampleRate": "int"
+     },
+     "imageQuality": {
+      "brightness": {
+       "all": "int",
+       "R": "int",
+       "G": "int",
+       "B": "int"
+      },
+      "contrast": {
+       "all": "int",
+       "R": "int",
+       "G": "int",
+       "B": "int"
+      },
+      "hue": "int",
+      "saturation": "int",
+      "colorTemperature": "int"
+     },
+     "resolution": {
+      "width": "int",
+      "height": "int",
+      "refresh": "num",
+      "isInterlace": "int",
+      "direction": "int",
+      "outputCount": "int"
+     },
+     "testPattern": {
+      "testPattern": "int",
+      "bright": "int",
+      "grid": "int",
+      "speed": "int"
+     },
+     "timing": {
+      "isInterlace": "int",
+      "refreshRate": "num",
+      "horizontal": {
+       "addrTime": "int",
+       "frontPorch": "int",
+       "sync": "int",
+       "syncPolarity": "int",
+       "totalTime": "int"
+      },
+      "vertical": {
+       "addrTime": "int",
+       "frontPorch": "int",
+       "sync": "int",
+       "syncPolarity": "int",
+       "totalTime": "int"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "area": "Outputs",
+   "name": "Read the outputs (short list)",
+   "path": "/api/output/readList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Screen configuration",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "deviceId": "int",
+    "outputs": [
+     {
+      "cardMode": "int",
+      "gamma": {
+       "gamma": "int"
+      },
+      "general": {
+       "colorDepth": "int",
+       "colorSpace": "int",
+       "name": "str",
+       "sampleRate": "int"
+      },
+      "imageQuality": {
+       "brightness": {
+        "B": "int",
+        "G": "int",
+        "R": "int",
+        "all": "int"
+       },
+       "colorTemperature": "int",
+       "contrast": {
+        "B": "int",
+        "G": "int",
+        "R": "int",
+        "all": "int"
+       },
+       "hue": "int",
+       "saturation": "int"
+      },
+      "interfaceId": "int",
+      "interfaceType": "int",
+      "isUsed": "int",
+      "modelId": "int",
+      "name": "str",
+      "outputId": "int",
+      "slotId": "int",
+      "testPattern": {
+       "bright": "int",
+       "grid": "int",
+       "speed": "int",
+       "testPattern": "int"
+      },
+      "timing": {
+       "horizontal": {
+        "addrTime": "int",
+        "frontPorch": "int",
+        "sync": "int",
+        "syncPolarity": "int",
+        "totalTime": "int"
+       },
+       "isInterlace": "int",
+       "refreshRate": "int",
+       "vertical": {
+        "addrTime": "int",
+        "frontPorch": "int",
+        "sync": "int",
+        "syncPolarity": "int",
+        "totalTime": "int"
+       }
+      },
+      "functionType": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Outputs",
+   "name": "Read one output",
+   "path": "/api/output/readDetail",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Screen configuration ▸ an output",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "outputId": "int"
+   },
+   "rep": {
+    "cardMode": "int",
+    "connectCapacity": "int",
+    "deviceId": "int",
+    "gamma": {
+     "gamma": "int"
+    },
+    "general": {
+     "colorDepth": "int",
+     "colorSpace": "int",
+     "name": "str",
+     "sampleRate": "int"
+    },
+    "imageQuality": {
+     "brightness": {
+      "B": "int",
+      "G": "int",
+      "R": "int",
+      "all": "int"
+     },
+     "colorTemperature": "int",
+     "contrast": {
+      "B": "int",
+      "G": "int",
+      "R": "int",
+      "all": "int"
+     },
+     "hue": "int",
+     "saturation": "int"
+    },
+    "interfaceId": "int",
+    "interfaceType": "int",
+    "modelId": "int",
+    "outputId": "int",
+    "resolution": {
+     "direction": "int",
+     "height": "int",
+     "isInterlace": "int",
+     "outputCount": "int",
+     "refresh": "int",
+     "width": "int"
+    },
+    "slotId": "int",
+    "testPattern": {
+     "bright": "int",
+     "grid": "int",
+     "speed": "int",
+     "testPattern": "int"
+    },
+    "timing": {
+     "horizontal": {
+      "addrTime": "int",
+      "frontPorch": "int",
+      "sync": "int",
+      "syncPolarity": "int",
+      "totalTime": "int"
+     },
+     "isInterlace": "int",
+     "refreshRate": "int",
+     "vertical": {
+      "addrTime": "int",
+      "frontPorch": "int",
+      "sync": "int",
+      "syncPolarity": "int",
+      "totalTime": "int"
+     }
+    }
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Outputs",
+   "name": "Read whether output numbers are shown",
+   "path": "/api/output/readFixedPosition",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Screen configuration",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "Outputs",
+   "name": "Show the output numbers on the wall",
+   "path": "/api/output/writeFixedPosition",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ Locate",
+   "note": "shows on the wall",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "enable": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Outputs",
+   "name": "Rename an output",
+   "path": "/api/output/rename",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ an output ▸ Basic info",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "outputId": "int",
+    "name": "str"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Outputs",
+   "name": "Set an output's resolution",
+   "path": "/api/output/writeResolution",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ EDID management ▸ Output",
+   "note": "the output restarts: its picture drops for a moment",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "outputIds": [
+     "int"
+    ],
+    "refreshRate": "int",
+    "width": "int",
+    "height": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Outputs",
+   "name": "Set outputs' full timing",
+   "path": "/api/output/writeTiming",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ EDID management ▸ Output ▸ Advanced",
+   "note": "the output restarts: its picture drops for a moment",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "outputIdList": [
+     "int"
+    ],
+    "refreshRate": "int",
+    "horizontal": {
+     "addrTime": "int",
+     "frontPorch": "int",
+     "sync": "int",
+     "syncPolarity": "int",
+     "totalTime": "int"
+    },
+    "vertical": {
+     "addrTime": "int",
+     "frontPorch": "int",
+     "sync": "int",
+     "syncPolarity": "int",
+     "totalTime": "int"
+    }
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Outputs",
+   "name": "Set a 4K output card's timing",
+   "path": "/api/output/write4KTiming",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ EDID management ▸ Output",
+   "note": "the output restarts: its picture drops for a moment",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "outputId": "int",
+    "deviceId": "int",
+    "refreshRate": "int",
+    "width": "int",
+    "height": "int",
+    "timing": {
+     "horizontal": {
+      "addrTime": "int",
+      "frontPorch": "int",
+      "sync": "int",
+      "syncPolarity": "int",
+      "totalTime": "int"
+     },
+     "vertical": {
+      "addrTime": "int",
+      "frontPorch": "int",
+      "sync": "int",
+      "syncPolarity": "int",
+      "totalTime": "int"
+     }
+    }
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Outputs",
+   "name": "Set the size a sending card drives",
+   "path": "/api/output/writePayload",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ EDID management ▸ Output",
+   "note": "width, height and rate for one or more sending card outputs; the picture drops for a moment",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "outputIds": [
+     "int"
+    ],
+    "deviceId": "int",
+    "refreshRate": "int",
+    "width": "int",
+    "height": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Outputs",
+   "name": "Crop an output's part of the screen",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ bottom of the page",
+   "note": "64 pixels at least; X, Y, width, height",
+   "match": "/output/.*(crop|cut)",
+   "confidence": "function"
+  },
+  {
+   "area": "Outputs",
+   "name": "Show a test pattern",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ Test pattern",
+   "note": "testPattern (65535 = off), bright 0-3, grid 0-7, speed 0-3; shows on the wall",
+   "cmd": "W0303",
+   "match": "/(output|screen)/.*(test|pattern)",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "outputId": "int",
+    "testPattern": "int",
+    "bright": "int",
+    "grid": "int",
+    "speed": "int"
+   }
+  },
+  {
+   "area": "Outputs",
+   "name": "Set an output's gamma",
+   "path": "/api/output/writeGamma",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ an output ▸ Color",
+   "note": "0.25 to 4.00",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "outputId": "int",
+    "gamma": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Outputs",
+   "name": "Set an output's contrast, brightness, hue, saturation, colour temperature",
+   "path": "/api/output/writeImageQuality",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ an output ▸ Color",
+   "note": "contrast / brightness all + R, G, B 0-100; hue -180 to 180; saturation 0-100; colour temperature 2000-10000 K",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "outputId": "int",
+    "contrast": {
+     "all": "int",
+     "R": "int",
+     "G": "int",
+     "B": "int"
+    },
+    "brightness": {
+     "all": "int",
+     "R": "int",
+     "G": "int",
+     "B": "int"
+    },
+    "hue": "int",
+    "saturation": "int",
+    "colortemperature": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Screens",
+   "name": "Read the screens",
+   "path": "/api/screen/readList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Screen configuration; Programming",
+   "cmd": "R0400",
+   "confidence": "live",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "deviceId": "int",
+    "screens": [
+     {
+      "createTime": "str",
+      "name": "str",
+      "screenId": "int"
+     }
+    ]
+   },
+   "fields": "open interface",
+   "note": "a real H2 (tester PC 2026-12-18) answered a list instead: [{screenId, deviceId, general {name, createTime}, brightness 0-100, screenBrightness, gamma, Ftb, Freeze, Osd, Bkg, …}]; Open Nova reads the brightness from it (hweb.brightness)"
+  },
+  {
+   "area": "Screens",
+   "name": "Read all screens with their details",
+   "path": "/api/screen/readAllList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "Screens",
+   "name": "Read one screen: outputs, BKG, OSD, 3D, freeze, colour",
+   "path": "/api/screen/readDetail",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Screen configuration; Programming",
+   "cmd": "R0401",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int"
+   },
+   "rep": {
+    "Bkg": {
+     "bkgId": "int",
+     "enable": "int",
+     "imgUrl": "str"
+    },
+    "Freeze": {
+     "enable": "int"
+    },
+    "Ftb": {
+     "enable": "int"
+    },
+    "Osd": {
+     "deviceId": "int",
+     "enable": "int",
+     "global": {
+      "backgroundColor": {
+       "A": "int",
+       "B": "int",
+       "G": "int",
+       "R": "int"
+      },
+      "backgroundEnable": "int",
+      "fontColor": {
+       "A": "int",
+       "B": "int",
+       "G": "int",
+       "R": "int"
+      }
+     },
+     "isJudge": "int",
+     "position": {
+      "height": "int",
+      "width": "int",
+      "x": "int",
+      "y": "int"
+     },
+     "text": [
+      "str"
+     ]
+    },
+    "OsdImage": {
+     "enable": "int",
+     "height": "int",
+     "image": {
+      "file": {
+       "fileLength": "int",
+       "fileName": "str",
+       "hashSum": "int",
+       "height": "int",
+       "width": "int"
+      },
+      "opacity": "int"
+     },
+     "isJudge": "int",
+     "type": "int",
+     "width": "int",
+     "x": "int",
+     "y": "int"
+    },
+    "audio": {
+     "audioOutputMode": "int",
+     "channelMode": "int",
+     "inputId": "int",
+     "inputType": "int",
+     "interfaceId": "int",
+     "isMute": "int",
+     "layerId": "int",
+     "outputChannelMode": "int",
+     "outputInterfaceId": "int",
+     "outputSlotId": "int",
+     "slotId": "int",
+     "volume": "int"
+    },
+    "brightness": "int",
+    "deviceId": "int",
+    "gamma": "int",
+    "general": {
+     "createTime": "str",
+     "name": "str"
+    },
+    "genlock": {
+     "enable": "int",
+     "status": "int"
+    },
+    "genlockPhase": {
+     "phaseEn": "int",
+     "phaseOffset": "int"
+    },
+    "imageQuality": [
+     {
+      "brightness": {
+       "B": "int",
+       "G": "int",
+       "R": "int",
+       "all": "int"
+      },
+      "colorTemperature": "int",
+      "contrast": {
+       "B": "int",
+       "G": "int",
+       "R": "int",
+       "all": "int"
+      },
+      "eyeCare": "int",
+      "hue": "int",
+      "imageQualityMode": "int",
+      "saturation": "int"
+     }
+    ],
+    "noTimeAudio": {
+     "audioOutputMode": "int",
+     "channelMode": "int",
+     "inputId": "int",
+     "inputType": "int",
+     "interfaceId": "int",
+     "isMute": "int",
+     "layerId": "int",
+     "outputChannelMode": "int",
+     "outputInterfaceId": "int",
+     "outputSlotId": "int",
+     "slotId": "int",
+     "volume": "int"
+    },
+    "nonTime": "int",
+    "outputMode": {
+     "mosaic": {
+      "column": "int",
+      "edgeEnable": "int",
+      "edgeHeight": "int",
+      "edgeWidth": "int",
+      "row": "int"
+     },
+     "offset": {
+      "x": "int",
+      "y": "int"
+     },
+     "screenInterfaces": [
+      {
+       "connectCapacity": "int",
+       "cropx": "int",
+       "cropy": "int",
+       "dlId": "int",
+       "dotpitch": "int",
+       "funcCode": "int",
+       "height": "int",
+       "interfaceId": "int",
+       "interfaceType": "int",
+       "isCardOnline": "int",
+       "isDL": "int",
+       "mirror": "int",
+       "modelId": "int",
+       "outputId": "int",
+       "outputName": "str",
+       "resolution": {
+        "height": "int",
+        "isInterlace": "int",
+        "refresh": "int",
+        "width": "int"
+       },
+       "rotate": "int",
+       "slotId": "int",
+       "width": "int",
+       "x": "int",
+       "y": "int"
+      }
+     ],
+     "size": {
+      "height": "int",
+      "width": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "presetPoll": {
+     "enable": "int",
+     "presetGroupId": "int"
+    },
+    "screen3D": {
+     "Emitter": "int",
+     "LeftFirstThenRight": "int",
+     "delayTimeMs": "int",
+     "delayTimeUs": "int",
+     "enable": "int",
+     "startPointLeftright": "int",
+     "startPointUpdown": "int",
+     "type": "int"
+    },
+    "screenBrightness": "int",
+    "screenHDR": {
+     "ambientLight": "int",
+     "hdrEn": "int",
+     "hdrMode": "int",
+     "lowGray": "int",
+     "modeFlag": "int",
+     "peakLight": "int"
+    },
+    "screenId": "int",
+    "screenLayers": {
+     "deviceId": "int",
+     "screenId": "int",
+     "screenLayers": [
+      {
+       "audioStatus": {
+        "isAvailable": "int",
+        "isOpen": "int"
+       },
+       "deviceId": "int",
+       "general": {
+        "flipType": "int",
+        "isBackground": "bool",
+        "isFreeze": "bool",
+        "layerId": "int",
+        "lock": "int",
+        "name": "str",
+        "sizeType": "int",
+        "type": "int",
+        "zorder": "int"
+       },
+       "isExceedingLimit": "bool",
+       "layerId": "int",
+       "reverseControl": {
+        "ip": "str",
+        "port": "int"
+       },
+       "screenId": "int",
+       "source": {
+        "channelId": "int",
+        "channelNum": "int",
+        "connectCapacity": "int",
+        "cropId": "int",
+        "decodeId": "int",
+        "decodeMode": "int",
+        "functionType": "int",
+        "hardwareType": "int",
+        "inputId": "int",
+        "interfaceType": "int",
+        "intfCapacity": "int",
+        "modelId": "int",
+        "montageId": "int",
+        "name": "str",
+        "originalCropId": "int",
+        "originalInputId": "int",
+        "pullId": "int",
+        "slotId": "int",
+        "sourceId": "int",
+        "sourceType": "int",
+        "streamId": "int",
+        "streamIndex": "int",
+        "templateId": "int",
+        "videoMode": "int"
+       },
+       "window": {
+        "height": "int",
+        "lockRatio": "int",
+        "width": "int",
+        "x": "int",
+        "y": "int"
+       }
+      }
+     ]
+    },
+    "screenType": "int",
+    "switchEffect": {
+     "PlayPGMIndex": "int",
+     "effectType": "int",
+     "switchEffect": "int",
+     "timeline": "int"
+    },
+    "usedEyeCare": "int",
+    "usedImageQualityMode": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Screens",
+   "name": "Read the prepared picture (pre-edit)",
+   "path": "/api/screen/nonTimeDetail",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Live off",
+   "note": "layers, BKG and audio that are not on the wall yet",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "screenId": "int"
+   },
+   "rep": {
+    "deviceId": "int",
+    "en_non_time": "int",
+    "layers": [
+     "str"
+    ],
+    "noTimeAudio": {
+     "audioOutputMode": "int",
+     "channelMode": "int",
+     "inputId": "int",
+     "inputType": "int",
+     "interfaceId": "int",
+     "isMute": "int",
+     "layerId": "int",
+     "outputChannelMode": "int",
+     "outputInterfaceId": "int",
+     "outputSlotId": "int",
+     "slotId": "int",
+     "volume": "int"
+    },
+    "screenId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Screens",
+   "name": "Make a screen",
+   "path": "/api/screen/createScreen",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ New screen",
+   "note": "mosaic rows × columns, edge blending, one entry per output (outputId 255 = none)",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "name": "str",
+    "screenInterfaces": [
+     {
+      "connectCapacity": "int",
+      "slotId": "int",
+      "outputName": "str",
+      "interfaceType": "int",
+      "interfaceId": "int",
+      "outputId": "int",
+      "width": "int",
+      "height": "int",
+      "x": "int",
+      "y": "int",
+      "cropx": "int",
+      "cropy": "int",
+      "dotpitch": "int"
+     }
+    ],
+    "mosaic": {
+     "row": "int",
+     "column": "int"
+    }
+   },
+   "rep": {
+    "id": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Screens",
+   "name": "Change a screen's layout of outputs",
+   "path": "/api/screen/writeOutputMode",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ Save",
+   "note": "changes what the wall shows",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "mosaic": {
+     "row": "int",
+     "column": "int"
+    },
+    "size": {
+     "width": "int",
+     "height": "int"
+    },
+    "screenInterfaces": [
+     {
+      "isDL": "int",
+      "dlId": "int",
+      "interfaceId": "int",
+      "outputId": "int",
+      "x": "int",
+      "y": "int",
+      "cropx": "int",
+      "cropy": "int",
+      "width": "int",
+      "height": "int",
+      "dotpitch": "int",
+      "resolution": {
+       "width": "int",
+       "height": "int",
+       "refresh": "int"
+      },
+      "edge": {
+       "edgeType": "int",
+       "width": "int"
+      }
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Screens",
+   "name": "Rename a screen",
+   "path": "/api/screen/rename",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ Basic info",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "name": "str"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Screens",
+   "name": "Delete screens",
+   "path": "/api/screen/deleteScreen",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Screen configuration",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenIdList": [
+     "int"
+    ],
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Screens",
+   "name": "Delete all screens",
+   "path": "/api/screen/clear",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Screen configuration ▸ Clear",
+   "note": "the control protocol's \"clear screens\" (W0411) is something else: it closes one screen's layers",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Screens",
+   "name": "Show screen IDs on the Programming page",
+   "path": "/api/screen/writeShowId",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ Other settings",
+   "note": "firmware 2.2 and later",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "screenIdEnable": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Screens",
+   "name": "Fade to black",
+   "path": "/api/screen/ftb",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ FTB",
+   "note": "type = on / off, time = fade time; the wall goes black",
+   "cmd": "W0409",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "type": "int",
+    "time": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Screens",
+   "name": "Freeze a screen",
+   "path": "/api/screen/writeFreeze",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ FRZ",
+   "cmd": "W040A",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "enable": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Screens",
+   "name": "Live on / off, and take (Pre-Edit)",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Live; Programming ▸ Pre-Edit",
+   "note": "enNonTime 1 = prepare without showing, manualPlay 1 = take",
+   "cmd": "W0412",
+   "match": "/screen/.*(nontime|realtime|live|take|pgm|pvw|manual)",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "enNonTime": "int",
+    "manualPlay": "int"
+   }
+  },
+  {
+   "area": "Screens",
+   "name": "Route inputs to a matrix screen's outputs",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ a matrix screen",
+   "note": "one to one, or one input to all",
+   "cmd": "W0452",
+   "match": "/(screen|matrix)/.*matrix",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "screenMode": "int",
+    "matrixMapping": [
+     {
+      "sourceType": "int",
+      "sourceId": "int",
+      "cropId": "int",
+      "connectCapacity": "int",
+      "cells": [
+       {
+        "cellId": "int"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "area": "Screens",
+   "name": "Set edge blending",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration",
+   "note": "edgeEnable, edgeWidth, edgeHeight",
+   "match": "/(screen|output)/.*(blend|edge)",
+   "confidence": "function"
+  },
+  {
+   "area": "Layers",
+   "name": "Read a screen's layers",
+   "path": "/api/layer/detailList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming",
+   "cmd": "R0500",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int"
+   },
+   "rep": {
+    "deviceId": "int",
+    "screenId": "int",
+    "screenLayers": [
+     {
+      "audioStatus": {
+       "isAvailable": "int",
+       "isOpen": "int"
+      },
+      "deviceId": "int",
+      "general": {
+       "flipType": "int",
+       "isBackground": "bool",
+       "isFreeze": "bool",
+       "layerId": "int",
+       "lock": "int",
+       "name": "str",
+       "sizeType": "int",
+       "type": "int",
+       "zorder": "int"
+      },
+      "isExceedingLimit": "bool",
+      "layerId": "int",
+      "reverseControl": {
+       "ip": "str",
+       "port": "int"
+      },
+      "screenId": "int",
+      "source": {
+       "channelId": "int",
+       "channelNum": "int",
+       "connectCapacity": "int",
+       "cropId": "int",
+       "decodeId": "int",
+       "decodeMode": "int",
+       "functionType": "int",
+       "hardwareType": "int",
+       "inputId": "int",
+       "interfaceType": "int",
+       "intfCapacity": "int",
+       "modelId": "int",
+       "montageId": "int",
+       "name": "str",
+       "originalCropId": "int",
+       "originalInputId": "int",
+       "pullId": "int",
+       "slotId": "int",
+       "sourceId": "int",
+       "sourceType": "int",
+       "streamId": "int",
+       "streamIndex": "int",
+       "templateId": "int",
+       "videoMode": "int"
+      },
+      "window": {
+       "height": "int",
+       "lockRatio": "int",
+       "width": "int",
+       "x": "int",
+       "y": "int"
+      }
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Layers",
+   "name": "Read one layer",
+   "path": "/api/layer/readDetail",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ a layer",
+   "cmd": "R0501",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "layerId": "int"
+   },
+   "rep": {
+    "audioStatus": {
+     "isAvailable": "int",
+     "isOpen": "int"
+    },
+    "deviceId": "int",
+    "general": {
+     "flipType": "int",
+     "isBackground": "bool",
+     "isFreeze": "bool",
+     "layerId": "int",
+     "lock": "int",
+     "name": "str",
+     "sizeType": "int",
+     "type": "int",
+     "zorder": "int"
+    },
+    "isExceedingLimit": "bool",
+    "layerId": "int",
+    "reverseControl": {
+     "ip": "str",
+     "port": "int"
+    },
+    "screenId": "int",
+    "source": {
+     "channelId": "int",
+     "channelNum": "int",
+     "connectCapacity": "int",
+     "cropId": "int",
+     "decodeId": "int",
+     "decodeMode": "int",
+     "functionType": "int",
+     "hardwareType": "int",
+     "inputId": "int",
+     "interfaceType": "int",
+     "intfCapacity": "int",
+     "modelId": "int",
+     "montageId": "int",
+     "name": "str",
+     "originalCropId": "int",
+     "originalInputId": "int",
+     "pullId": "int",
+     "slotId": "int",
+     "sourceId": "int",
+     "sourceType": "int",
+     "streamId": "int",
+     "streamIndex": "int",
+     "templateId": "int",
+     "videoMode": "int"
+    },
+    "window": {
+     "height": "int",
+     "lockRatio": "int",
+     "width": "int",
+     "x": "int",
+     "y": "int"
+    }
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Layers",
+   "name": "Read the layer order",
+   "path": "/api/layer/readZIndex",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming",
+   "note": "the larger number is in front",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Layers",
+   "name": "Add a layer",
+   "path": "/api/layer/create",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ drag an input onto the screen",
+   "note": "flipType 0 none, 1 horizontal, 2 vertical, 3 both; sourceType 0 none, 1 input, 3 IPC; cropId 255 = whole input",
+   "cmd": "W0502",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "general": {
+     "name": "str",
+     "isBackground": "bool",
+     "isFreeze": "bool",
+     "flipType": "int"
+    },
+    "source": {
+     "slotId": "int",
+     "interfaceType": "int",
+     "sourceType": "int",
+     "inputId": "int",
+     "cropId": "int"
+    },
+    "window": {
+     "width": "int",
+     "height": "int",
+     "x": "int",
+     "y": "int"
+    }
+   },
+   "rep": {
+    "id": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Layers",
+   "name": "Move or size a layer",
+   "path": "/api/layer/writeWindow",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ drag a layer; its X, Y, Width, Height",
+   "cmd": "W0505",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "layerId": "int",
+    "width": "int",
+    "height": "int",
+    "x": "int",
+    "y": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Layers",
+   "name": "Rename, flip, freeze a layer or make it the background",
+   "path": "/api/layer/writeGeneral",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ a layer ▸ flip",
+   "cmd": "W0504",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "layerId": "int",
+    "screenId": "int",
+    "deviceId": "int",
+    "name": "str",
+    "sizeType": "int",
+    "type": "int",
+    "zorder": "int",
+    "isBackground": "bool",
+    "isFreeze": "bool",
+    "flipType": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Layers",
+   "name": "Change a layer's source",
+   "path": "/api/layer/writeSource",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ drag an input onto a layer",
+   "cmd": "W0506",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "layerId": "int",
+    "sourceType": "int",
+    "slotId": "int",
+    "interfaceType": "int",
+    "inputId": "int",
+    "cropId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Layers",
+   "name": "Bring a layer to the front, back, forward, backward",
+   "path": "/api/layer/writeZIndex",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ a layer ▸ order buttons",
+   "cmd": "W0508",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "layerId": "int",
+    "layersZOrderAct": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Layers",
+   "name": "Lock a layer",
+   "path": "/api/layer/writeLock",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ a layer ▸ lock",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "layerId": "int",
+    "lock": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Layers",
+   "name": "Freeze a layer",
+   "path": "/api/layer/freeze",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ a layer ▸ freeze",
+   "cmd": "W0509",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "layerId": "int",
+    "enable": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Layers",
+   "name": "Fill the screen with a layout (2 × 2, 3 × 3 …)",
+   "path": "/api/layer/screenLayerLayout",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Layout",
+   "note": "replaces the screen's layers",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "layers": [
+     {
+      "layerId": "int",
+      "general": {
+       "layerId": "int",
+       "zorder": "int",
+       "name": "str",
+       "isBackground": "bool",
+       "isFreeze": "bool",
+       "flipType": "int"
+      },
+      "lock": "int",
+      "source": {
+       "sourceType": "int",
+       "inputId": "int",
+       "cropId": "int",
+       "interfaceType": "int",
+       "connectCapacity": "int",
+       "name": "str"
+      },
+      "window": {
+       "width": "int",
+       "height": "int",
+       "x": "int",
+       "y": "int"
+      }
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Layers",
+   "name": "Choose the main or sub stream of an IPC layer",
+   "path": "/api/layer/writeStreamRule",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ a layer with an IPC source",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "layerId": "int",
+    "channelId": "int",
+    "streamIndex": "int",
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Layers",
+   "name": "Delete a layer",
+   "path": "/api/layer/delete",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Programming ▸ a layer ▸ delete",
+   "cmd": "W0503",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "layerId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Layers",
+   "name": "Delete all layers of a screen",
+   "path": "/api/layer/clear",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Programming ▸ Clear",
+   "cmd": "W0411",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Read a screen's presets",
+   "path": "/api/preset/readList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Preset",
+   "cmd": "R0600",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int"
+   },
+   "rep": {
+    "deviceId": "int",
+    "presets": [
+     {
+      "name": "str",
+      "presetId": "int"
+     }
+    ],
+    "screenId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Read one preset",
+   "path": "/api/preset/readDetail",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Preset ▸ thumbnail view",
+   "cmd": "R0601",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "presetId": "int",
+    "screenId": "int",
+    "deviceId": "int"
+   },
+   "rep": {
+    "OSD": {
+     "picEnable": "int",
+     "wordEnable": "int"
+    },
+    "audio": {
+     "audioOutputMode": "int",
+     "channelMode": "int",
+     "inputId": "int",
+     "inputType": "int",
+     "interfaceId": "int",
+     "isMute": "int",
+     "layerId": "int",
+     "outputChannelMode": "int",
+     "outputInterfaceId": "int",
+     "outputSlotId": "int",
+     "slotId": "int",
+     "volume": "int"
+    },
+    "bkg": {
+     "bkgEn": "int"
+    },
+    "createTime": "str",
+    "deviceId": "int",
+    "layers": [
+     {
+      "audioStatus": {
+       "isAvailable": "int",
+       "isOpen": "int"
+      },
+      "general": {
+       "flipType": "int",
+       "isBackground": "bool",
+       "isFreeze": "bool",
+       "layerId": "int",
+       "lock": "int",
+       "name": "str",
+       "sizeType": "int",
+       "type": "int",
+       "zorder": "int"
+      },
+      "isExceedingLimit": "bool",
+      "source": {
+       "channelId": "int",
+       "channelNum": "int",
+       "connectCapacity": "int",
+       "cropId": "int",
+       "decodeId": "int",
+       "decodeMode": "int",
+       "functionType": "int",
+       "hardwareType": "int",
+       "inputId": "int",
+       "interfaceType": "int",
+       "intfCapacity": "int",
+       "modelId": "int",
+       "montageId": "int",
+       "name": "str",
+       "originalCropId": "int",
+       "originalInputId": "int",
+       "pullId": "int",
+       "slotId": "int",
+       "sourceId": "int",
+       "sourceType": "int",
+       "streamId": "int",
+       "streamIndex": "int",
+       "templateId": "int",
+       "videoMode": "int"
+      },
+      "window": {
+       "height": "int",
+       "lockRatio": "int",
+       "width": "int",
+       "x": "int",
+       "y": "int"
+      }
+     }
+    ],
+    "layoutTemplateId": "int",
+    "name": "str",
+    "noTimeAudio": {
+     "audioOutputMode": "int",
+     "channelMode": "int",
+     "inputId": "int",
+     "inputType": "int",
+     "interfaceId": "int",
+     "isMute": "int",
+     "layerId": "int",
+     "outputChannelMode": "int",
+     "outputInterfaceId": "int",
+     "outputSlotId": "int",
+     "slotId": "int",
+     "volume": "int"
+    },
+    "presetId": "int",
+    "screen3D": {
+     "Emitter": "int",
+     "LeftFirstThenRight": "int",
+     "delayTimeMs": "int",
+     "delayTimeUs": "int",
+     "enable": "int",
+     "startPointLeftright": "int",
+     "startPointUpdown": "int",
+     "type": "int"
+    },
+    "screenId": "int",
+    "startTime": "str"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Read which preset is on",
+   "path": "/api/preset/readPlay",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Preset",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int"
+   },
+   "rep": {
+    "deviceId": "int",
+    "presetId": "int",
+    "screenId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Save a preset",
+   "path": "/api/preset/createPreset",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Save preset",
+   "cmd": "W0602",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "name": "str",
+    "screenId": "int",
+    "overWrite": "int",
+    "layoutTemplateId": "str"
+   },
+   "rep": {
+    "OSD": {
+     "picEnable": "int",
+     "wordEnable": "int"
+    },
+    "audio": {
+     "audioOutputMode": "int",
+     "channelMode": "int",
+     "inputId": "int",
+     "inputType": "int",
+     "interfaceId": "int",
+     "isMute": "int",
+     "layerId": "int",
+     "outputChannelMode": "int",
+     "outputInterfaceId": "int",
+     "outputSlotId": "int",
+     "slotId": "int",
+     "volume": "int"
+    },
+    "bkg": {
+     "bkgEn": "int"
+    },
+    "createTime": "str",
+    "deviceId": "int",
+    "layers": [
+     {
+      "audioStatus": {
+       "isAvailable": "int",
+       "isOpen": "int"
+      },
+      "general": {
+       "flipType": "int",
+       "isBackground": "bool",
+       "isFreeze": "bool",
+       "layerId": "int",
+       "lock": "int",
+       "name": "str",
+       "sizeType": "int",
+       "type": "int",
+       "zorder": "int"
+      },
+      "isExceedingLimit": "bool",
+      "source": {
+       "channelId": "int",
+       "connectCapacity": "int",
+       "cropId": "int",
+       "decodeId": "int",
+       "decodeMode": "int",
+       "functionType": "int",
+       "hardwareType": "int",
+       "inputId": "int",
+       "interfaceType": "int",
+       "intfCapacity": "int",
+       "modelId": "int",
+       "montageId": "int",
+       "name": "str",
+       "originalCropId": "int",
+       "originalInputId": "int",
+       "pullId": "int",
+       "slotId": "int",
+       "sourceId": "int",
+       "sourceType": "int",
+       "streamId": "int",
+       "streamIndex": "int",
+       "templateId": "int",
+       "videoMode": "int"
+      },
+      "window": {
+       "height": "int",
+       "lockRatio": "int",
+       "width": "int",
+       "x": "int",
+       "y": "int"
+      }
+     }
+    ],
+    "layoutTemplateId": "int",
+    "name": "str",
+    "noTimeAudio": {
+     "audioOutputMode": "int",
+     "channelMode": "int",
+     "inputId": "int",
+     "inputType": "int",
+     "interfaceId": "int",
+     "isMute": "int",
+     "layerId": "int",
+     "outputChannelMode": "int",
+     "outputInterfaceId": "int",
+     "outputSlotId": "int",
+     "slotId": "int",
+     "volume": "int"
+    },
+    "presetId": "int",
+    "screen3D": {
+     "Emitter": "int",
+     "LeftFirstThenRight": "int",
+     "delayTimeMs": "int",
+     "delayTimeUs": "int",
+     "enable": "int",
+     "startPointLeftright": "int",
+     "startPointUpdown": "int",
+     "type": "int"
+    },
+    "screenId": "int",
+    "startTime": "str"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Save over a preset",
+   "path": "/api/preset/overWrite",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Preset ▸ … ▸ Overwrite",
+   "note": "the old one is lost",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "presetId": "int",
+    "name": "str",
+    "overWrite": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Rename a preset",
+   "path": "/api/preset/writeGeneral",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Preset ▸ … ▸ Rename",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "presetId": "int",
+    "screenId": "int",
+    "deviceId": "int",
+    "name": "str"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Load a preset",
+   "path": "/api/preset/play",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Preset ▸ load",
+   "note": "changes what the wall shows",
+   "cmd": "W0605",
+   "confidence": "public",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "presetId": "int",
+    "layoutTemplateId": "int"
+   }
+  },
+  {
+   "area": "Presets",
+   "name": "Delete a preset",
+   "path": "/api/preset/deletePreset",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Programming ▸ Preset ▸ … ▸ Delete",
+   "cmd": "W0603",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "presetId": "int",
+    "screenId": "int",
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Delete all presets of a screen",
+   "path": "/api/preset/deleteAll",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Programming ▸ Preset ▸ clear",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Copy a preset",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Preset ▸ … ▸ Copy",
+   "match": "/preset/.*copy",
+   "confidence": "function"
+  },
+  {
+   "area": "Presets",
+   "name": "Change the order of the presets",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Preset ▸ drag",
+   "cmd": "W0612",
+   "match": "/preset/.*(order|sort|zorder|sequence)",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "presets": [
+     {
+      "presetId": "int",
+      "zorder": "int"
+     }
+    ]
+   }
+  },
+  {
+   "area": "Presets",
+   "name": "Read the preset playlists",
+   "path": "/api/preset/groupList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Preset playback",
+   "cmd": "R0606",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int"
+   },
+   "rep": {
+    "deviceId": "int",
+    "presetGroups": [
+     {
+      "deviceId": "int",
+      "name": "str",
+      "presetGroupId": "int",
+      "presets": [
+       {
+        "OSD": {
+         "picEnable": "int",
+         "wordEnable": "int"
+        },
+        "audio": {
+         "audioOutputMode": "int",
+         "channelMode": "int",
+         "inputId": "int",
+         "inputType": "int",
+         "interfaceId": "int",
+         "isMute": "int",
+         "layerId": "int",
+         "outputChannelMode": "int",
+         "outputInterfaceId": "int",
+         "outputSlotId": "int",
+         "slotId": "int",
+         "volume": "int"
+        },
+        "bkg": {
+         "bkgEn": "int"
+        },
+        "createTime": "str",
+        "deviceId": "int",
+        "layers": [
+         {
+          "audioStatus": {
+           "isAvailable": "int",
+           "isOpen": "int"
+          },
+          "general": {
+           "flipType": "int",
+           "isBackground": "bool",
+           "isFreeze": "bool",
+           "layerId": "int",
+           "lock": "int",
+           "name": "str",
+           "sizeType": "int",
+           "type": "int",
+           "zorder": "int"
+          },
+          "isExceedingLimit": "bool",
+          "source": {
+           "channelId": "int",
+           "channelNum": "int",
+           "connectCapacity": "int",
+           "cropId": "int",
+           "decodeId": "int",
+           "decodeMode": "int",
+           "functionType": "int",
+           "hardwareType": "int",
+           "inputId": "int",
+           "interfaceType": "int",
+           "intfCapacity": "int",
+           "modelId": "int",
+           "montageId": "int",
+           "name": "str",
+           "originalCropId": "int",
+           "originalInputId": "int",
+           "pullId": "int",
+           "slotId": "int",
+           "sourceId": "int",
+           "sourceType": "int",
+           "streamId": "int",
+           "streamIndex": "int",
+           "templateId": "int",
+           "videoMode": "int"
+          },
+          "window": {
+           "height": "int",
+           "lockRatio": "int",
+           "width": "int",
+           "x": "int",
+           "y": "int"
+          }
+         }
+        ],
+        "layoutTemplateId": "int",
+        "name": "str",
+        "noTimeAudio": {
+         "audioOutputMode": "int",
+         "channelMode": "int",
+         "inputId": "int",
+         "inputType": "int",
+         "interfaceId": "int",
+         "isMute": "int",
+         "layerId": "int",
+         "outputChannelMode": "int",
+         "outputInterfaceId": "int",
+         "outputSlotId": "int",
+         "slotId": "int",
+         "volume": "int"
+        },
+        "presetId": "int",
+        "screen3D": {
+         "Emitter": "int",
+         "LeftFirstThenRight": "int",
+         "delayTimeMs": "int",
+         "delayTimeUs": "int",
+         "enable": "int",
+         "startPointLeftright": "int",
+         "startPointUpdown": "int",
+         "type": "int"
+        },
+        "screenId": "int",
+        "startTime": "str",
+        "zorder": "int"
+       }
+      ],
+      "screenId": "int",
+      "time": "int"
+     }
+    ],
+    "screenId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Read one playlist's presets",
+   "path": "/api/preset/groupNodeList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Preset playback",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "presetGroupId": "int",
+    "screenId": "int",
+    "deviceId": "int"
+   },
+   "rep": {
+    "deviceId": "int",
+    "presetGroupId": "int",
+    "presets": [
+     {
+      "name": "str",
+      "presetId": "int",
+      "time": "int",
+      "zorder": "int"
+     }
+    ],
+    "screenId": "int",
+    "time": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Read which playlist runs",
+   "path": "/api/preset/readPresetPoll",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Preset playback",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int"
+   },
+   "rep": {
+    "devicedId": "int",
+    "enable": "int",
+    "presetGroupId": "int",
+    "screenId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Make a preset playlist",
+   "path": "/api/preset/groupCreate",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Preset playback ▸ New",
+   "cmd": "W0607",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "name": "str",
+    "time": "int",
+    "presets": [
+     {
+      "presetId": "int",
+      "zorder": "int"
+     }
+    ]
+   },
+   "rep": {
+    "id": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Change a preset playlist",
+   "path": "/api/preset/groupUpdate",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Preset playback ▸ … ▸ Edit",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "presetGroupId": "int",
+    "screenId": "int",
+    "deviceId": "int",
+    "name": "str",
+    "time": "int",
+    "presets": [
+     {
+      "presetId": "int",
+      "zorder": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Play or stop a playlist",
+   "path": "/api/preset/presetPoll",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ Preset playback ▸ play",
+   "note": "the screen is locked while it plays",
+   "cmd": "W060C",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "presetGroupId": "int",
+    "enable": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Delete a preset playlist",
+   "path": "/api/preset/groupDelete",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Programming ▸ Preset playback ▸ … ▸ Ungroup",
+   "cmd": "W0608",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "presetGroupId": "int",
+    "screenId": "int",
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Presets",
+   "name": "Read the presets over several screens",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ multi-screen presets",
+   "cmd": "R0620",
+   "match": "/(preset|collection|presetcollection)/.*collection.*list",
+   "confidence": "function"
+  },
+  {
+   "area": "Presets",
+   "name": "Save a preset over several screens",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ multi-screen presets",
+   "cmd": "W0621",
+   "match": "/(preset|collection|presetcollection)/.*collection.*(create|add|update|edit)",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "name": "str",
+    "screenList": [
+     {
+      "screenId": "int",
+      "presetId": "int"
+     }
+    ]
+   }
+  },
+  {
+   "area": "Presets",
+   "name": "Load a preset over several screens",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ multi-screen presets",
+   "note": "changes what the wall shows",
+   "cmd": "W0625",
+   "match": "/(preset|collection|presetcollection)/.*collection.*play",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "presetCollectionId": "int"
+   }
+  },
+  {
+   "area": "Presets",
+   "name": "Delete a preset over several screens",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Programming ▸ multi-screen presets",
+   "cmd": "W0623",
+   "match": "/(preset|collection|presetcollection)/.*collection.*del",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "presetCollectionId": "int"
+   }
+  },
+  {
+   "area": "Presets",
+   "name": "Set the preset transition, show preset IDs",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ Other settings ▸ Preset",
+   "note": "effectEnable, effectTime in seconds (0.4 as delivered), presetIdEnable",
+   "match": "/(preset|device)/.*(effect|transition|presetidenable|showid)",
+   "confidence": "function"
+  },
+  {
+   "area": "BKG & OSD",
+   "name": "Read the background pictures",
+   "path": "/api/bkg/readAllList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ BKG",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": [
+    {
+     "bkgId": "int",
+     "data": {
+      "image": {
+       "createTime": "str",
+       "fileLength": "int",
+       "fileName": "str",
+       "hashSum": "int",
+       "height": "int",
+       "imgUrl": "str",
+       "width": "int"
+      }
+     },
+     "general": {
+      "name": "str"
+     },
+     "name": "str",
+     "thumbnailData": {
+      "bkgId": "int",
+      "deviceId": "int",
+      "image": {
+       "fileLength": "int",
+       "fileName": "str",
+       "hashSum": "int",
+       "height": "int",
+       "imgUrl": "str",
+       "width": "int"
+      }
+     }
+    }
+   ],
+   "fields": "open interface"
+  },
+  {
+   "area": "BKG & OSD",
+   "name": "Read one background picture",
+   "path": "/api/bkg/readDetail",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ BKG",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "bkgId": "int"
+   },
+   "rep": {
+    "bkgId": "int",
+    "data": {
+     "image": {
+      "createTime": "str",
+      "fileLength": "int",
+      "fileName": "str",
+      "hashSum": "int",
+      "height": "int",
+      "imgUrl": "str",
+      "width": "int"
+     }
+    },
+    "deviceId": "int",
+    "general": {
+     "name": "str"
+    },
+    "thumbnailData": {
+     "bkgId": "int",
+     "deviceId": "int",
+     "image": {
+      "fileLength": "int",
+      "fileName": "str",
+      "hashSum": "int",
+      "height": "int",
+      "imgUrl": "str",
+      "width": "int"
+     }
+    }
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "BKG & OSD",
+   "name": "Add a background picture",
+   "path": "/api/bkg/create",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ BKG ▸ Add",
+   "note": "the file goes with the call (base64 in the open interface)",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "name": "str",
+    "fileName": "str",
+    "file": "str"
+   },
+   "rep": {
+    "id": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "BKG & OSD",
+   "name": "Show a background",
+   "path": "/api/screen/writeBKG",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ BKG ▸ Enable",
+   "note": "changes what the wall shows",
+   "cmd": "W040B",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "enable": "int",
+    "bkgId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "BKG & OSD",
+   "name": "Delete background pictures",
+   "path": "/api/bkg/delete",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Programming ▸ BKG",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "bkgIdList": [
+     "int"
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "BKG & OSD",
+   "name": "Put text on the screen (OSD)",
+   "path": "/api/screen/writeOSD",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ OSD ▸ OSD text ▸ Apply",
+   "note": "font, size in % of the box, spacing, colour, opacity, alignment, scroll speed 0-10 and direction, background; isJudge 1 = check the limit first (status 412)",
+   "cmd": "W040C",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "enable": "int",
+    "isJudge": "int",
+    "type": "int",
+    "x": "int",
+    "y": "int",
+    "width": "int",
+    "height": "int",
+    "words": {
+     "chars": "str",
+     "font": "int",
+     "fontPercent": "int",
+     "speed": "int",
+     "direction": "int",
+     "aligned": "int",
+     "space": "int",
+     "backgroundEnable": "int",
+     "backgroundType": "int",
+     "fontColor": {
+      "A": "int",
+      "R": "int",
+      "G": "int",
+      "B": "int"
+     },
+     "backgroundColor": {
+      "A": "int",
+      "R": "int",
+      "G": "int",
+      "B": "int"
+     }
+    }
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "BKG & OSD",
+   "name": "Put a picture on the screen (OSD)",
+   "path": "/api/screen/writeImageOSD",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ OSD ▸ OSD image ▸ Apply",
+   "note": "picture as base64, position, size, opacity",
+   "cmd": "W040C",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "enable": "int",
+    "height": "int",
+    "image": {
+     "fileLength": "int",
+     "fileName": "str",
+     "opacity": "int",
+     "hashSum": "int",
+     "file": "str"
+    },
+    "isJudge": "int",
+    "type": "int",
+    "width": "int",
+    "x": "int",
+    "y": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Colour, HDR & 3D",
+   "name": "Set a screen's colour mode, eye saver, contrast, brightness, hue, saturation, colour temperature",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ Color",
+   "note": "imageQualityMode 0 standard, 1 document, 2 conference, 3 video; eyeCare 0 / 1; contrast / brightness all + R, G, B 0-100; hue; saturation; colorTemperature 2000-10000 K. All values go together",
+   "cmd": "W040E",
+   "match": "/screen/.*(quality|color|colour|csc)",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "imageQualityMode": "int",
+    "eyeCare": "int",
+    "contrast": {
+     "all": "int",
+     "R": "int",
+     "G": "int",
+     "B": "int"
+    },
+    "brightness": {
+     "all": "int",
+     "R": "int",
+     "G": "int",
+     "B": "int"
+    },
+    "hue": "int",
+    "saturation": "int",
+    "colorTemperature": "int"
+   }
+  },
+  {
+   "area": "Colour, HDR & 3D",
+   "name": "Set the colour of all screens at once",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ Color",
+   "note": "with a deviceGroupId",
+   "cmd": "W0421",
+   "match": "/(screen|device)/.*(all|group).*(quality|color)",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "deviceGroupId": "int",
+    "imageQualityMode": "int",
+    "eyeCare": "int",
+    "contrast": {
+     "all": "int",
+     "R": "int",
+     "G": "int",
+     "B": "int"
+    },
+    "brightness": {
+     "all": "int",
+     "R": "int",
+     "G": "int",
+     "B": "int"
+    },
+    "hue": "int",
+    "saturation": "int",
+    "colorTemperature": "int"
+   }
+  },
+  {
+   "area": "Colour, HDR & 3D",
+   "name": "Set a screen's gamma",
+   "path": "/api/screen/writeGamma",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ Color",
+   "note": "0.25 to 4.00",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "gamma": "num"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Colour, HDR & 3D",
+   "name": "Set the wall brightness",
+   "path": "/api/screen/writeBrightness",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ brightness",
+   "note": "0-100, not stored; screens on sending cards only",
+   "cmd": "W0410",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "brightness": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Colour, HDR & 3D",
+   "name": "Store the wall brightness",
+   "path": "/api/screen/saveBrightness",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ brightness ▸ save",
+   "note": "writes to the cards",
+   "cmd": "W0417",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "brightness": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Colour, HDR & 3D",
+   "name": "Set the brightness of several screens",
+   "path": "/api/screen/multiWriteBrightness",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ brightness",
+   "note": "0-100, not stored (seen live on an H2, 2026-12-18)",
+   "confidence": "live",
+   "req": {
+    "brightness": "int",
+    "screenIdList": [
+     "int"
+    ],
+    "operation": "int",
+    "clientType": "int",
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "Colour, HDR & 3D",
+   "name": "Store the brightness of several screens",
+   "path": "/api/screen/multiSaveBrightness",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ brightness ▸ save",
+   "note": "writes to the cards (seen live on an H2, 2026-12-18)",
+   "confidence": "live",
+   "req": {
+    "screenList": [
+     {
+      "screenId": "int",
+      "brightness": "int"
+     }
+    ],
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "Colour, HDR & 3D",
+   "name": "Read the wall brightness",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ brightness",
+   "cmd": "R0410",
+   "match": "/screen/.*(read|get).*bright",
+   "confidence": "function"
+  },
+  {
+   "area": "Colour, HDR & 3D",
+   "name": "Set HDR",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ HDR",
+   "note": "hdrEn; hdrMode 1 HDR10, 2 HLG; peakLight 100-10000 (1000); ambientLight 0-200 (30); lowGray 0-50 (15); modeFlag 0-6 = HLG 1.00 to 1.30",
+   "cmd": "W0414",
+   "match": "/screen/.*hdr",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "hdrEn": "int",
+    "hdrMode": "int",
+    "peakLight": "int",
+    "ambientLight": "int",
+    "lowGray": "int",
+    "modeFlag": "int"
+   }
+  },
+  {
+   "area": "Colour, HDR & 3D",
+   "name": "Set 3D",
+   "path": "/api/screen/write3D",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Screen configuration ▸ Basic info ▸ 3D",
+   "note": "type 0 side by side, 1 top and bottom; LeftFirstThenRight 0 right eye, 1 left eye; right-eye start; emitter; delay ms / µs. Halves the output capacity, not together with low latency",
+   "cmd": "W0415",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "screenId": "int",
+    "deviceId": "int",
+    "enable": "int",
+    "type": "int",
+    "LeftFirstThenRight": "int",
+    "startPointUpdown": "int",
+    "startPointLeftright": "int",
+    "Emitter": "int",
+    "delayTimeMs": "int",
+    "delayTimeUs": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Audio",
+   "name": "Set a screen's volume or mute it",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ audio",
+   "note": "volume 0-100, isMute",
+   "cmd": "W041C",
+   "match": "/(screen|audio)/.*(volume|mute)",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "volume": "int",
+    "isMute": "int"
+   }
+  },
+  {
+   "area": "Audio",
+   "name": "Choose a screen's sound source and output",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ audio",
+   "note": "inputType 0 none, 1 embedded, 2 audio card; 255 = not used",
+   "cmd": "W0422",
+   "match": "/(screen|audio)/.*audio.*",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "audio": {
+     "inputId": "int",
+     "inputType": "int",
+     "slotId": "int",
+     "interfaceId": "int",
+     "layerId": "int",
+     "isMute": "int",
+     "volume": "int",
+     "outputSlotId": "int",
+     "outputInterfaceId": "int"
+    }
+   }
+  },
+  {
+   "area": "Audio",
+   "name": "Switch a layer's sound on or off",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Programming ▸ a layer ▸ audio",
+   "note": "audioStatus.isOpen",
+   "cmd": "W0511",
+   "match": "/layer/.*audio",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "screenId": "int",
+    "layerId": "int",
+    "audioStatus": {
+     "isOpen": "int"
+    }
+   }
+  },
+  {
+   "area": "Multiviewer",
+   "name": "Read where the monitor pictures come from",
+   "path": "/api/main/readVideoServerInfo",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming; Multiviewer",
+   "note": "echoUrl (outputs), mvrUrl (inputs), videoStatus. Newer firmware: ws://<MVR card>:7999/configVideo gives the streams",
+   "confidence": "live",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "echoUrl": "str",
+    "mvrUrl": "str",
+    "videoStatus": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Multiviewer",
+   "name": "Read the multiviewer layout",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Multiviewer",
+   "match": "/(mvr|multiviewer)/.*(list|detail|read|get)",
+   "confidence": "function"
+  },
+  {
+   "area": "Multiviewer",
+   "name": "Put a source in a multiviewer window",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Multiviewer ▸ drag a screen or input",
+   "note": "windowType 0 input, 1 PGM, 2 PVW, 3 IPC; name (umd) and border colours; only the monitor output changes",
+   "cmd": "W0802",
+   "match": "/mvr/.*(open|create|add|write)",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "MVRId": "int",
+    "windowId": "int",
+    "slotId": "int",
+    "srcId": "int",
+    "windowType": "int",
+    "window": {
+     "x": "int",
+     "y": "int",
+     "width": "int",
+     "height": "int"
+    },
+    "umd": {
+     "umdName": "str",
+     "umdEnable": "int",
+     "fontColor": {
+      "R": "int",
+      "G": "int",
+      "B": "int"
+     }
+    },
+    "border": {
+     "borderWidth": "int",
+     "color": {
+      "R": "int",
+      "G": "int",
+      "B": "int"
+     }
+    }
+   }
+  },
+  {
+   "area": "Multiviewer",
+   "name": "Move or size a multiviewer window",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Multiviewer",
+   "cmd": "W0804",
+   "match": "/mvr/.*(window|move|pos)",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "MVRId": "int",
+    "windowId": "int",
+    "srcId": "int",
+    "windowType": "int",
+    "window": {
+     "x": "int",
+     "y": "int",
+     "width": "int",
+     "height": "int"
+    }
+   }
+  },
+  {
+   "area": "Multiviewer",
+   "name": "Choose a multiviewer layout",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Multiviewer ▸ MVR layout",
+   "match": "/mvr/.*(layout|template)",
+   "confidence": "function"
+  },
+  {
+   "area": "Multiviewer",
+   "name": "Next / previous multiviewer page",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Multiviewer",
+   "cmd": "W070A",
+   "match": "/mvr/.*(switch|page|poll)",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "MVRId": "int",
+    "mvrGroupId": "int",
+    "switch": "int"
+   }
+  },
+  {
+   "area": "Multiviewer",
+   "name": "Close multiviewer windows",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Multiviewer ▸ Clear",
+   "cmd": "W0803",
+   "match": "/mvr/.*(del|clear)",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "MVRId": "int",
+    "windowId": "int"
+   }
+  },
+  {
+   "area": "Multiviewer",
+   "name": "Set the MVR card's network and streams",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Device ▸ the MVR card ▸ Network settings",
+   "note": "two network ports, backup or independent",
+   "match": "/(mvr|device)/.*(net|stream|encod|video).*",
+   "confidence": "function"
+  },
+  {
+   "area": "IPC",
+   "name": "Read the IPC cards",
+   "path": "/api/ipc/IPCSlotList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Count an IPC card's cameras",
+   "path": "/api/ipc/IPCSlotSourceCount",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "slotId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Read the cameras (by page)",
+   "path": "/api/ipc/IPCSourceList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management",
+   "note": "page and size, search by name / address; decodeCapacity 1 8 MP, 2 2 MP, 3 4 MP, 4 12 MP",
+   "cmd": "W0A00",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "slotId": "int",
+    "deviceId": "int",
+    "seqPageIndex": "int",
+    "seqPageSize": "int"
+   },
+   "rep": {
+    "deviceId": "int",
+    "nums": "int",
+    "seqPageIndex": "int",
+    "seqPageSize": "int",
+    "slotId": "int",
+    "sourceList": [
+     {
+      "channelCount": "int",
+      "createTime": "str",
+      "decodeCapacity": "int",
+      "deviceId": "int",
+      "ip": "str",
+      "ipcType": "int",
+      "slotId": "int",
+      "sourceId": "int",
+      "sourceName": "str",
+      "sourceType": "int",
+      "transProtocol": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Read one card's cameras",
+   "path": "/api/ipc/IPCSourceListBySlotId",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management ▸ a card",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "slotId": "int",
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Search the network for cameras",
+   "path": "/api/ipc/IPCCameraList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management ▸ New IPC ▸ ONVIF ▸ Auto scan",
+   "note": "the IPC card searches its network",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "slotId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Check a camera name",
+   "path": "/api/ipc/IPCCheckSourceName",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management ▸ New IPC",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "sourceId": "int",
+    "name": "str"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Read a camera's channels",
+   "path": "/api/ipc/IPCChannelList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management ▸ a camera",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "sourceId": "int"
+   },
+   "rep": {
+    "channelList": [
+     {
+      "channelId": "int",
+      "channelName": "str",
+      "createTime": "str",
+      "decodeCapacity": "int",
+      "pollUsed": "int",
+      "slotId": "int",
+      "sourceId": "int",
+      "sourceName": "str",
+      "status": "int",
+      "streamList": [
+       {
+        "channelId": "int",
+        "channelNum": "int",
+        "connectCapacity": "int",
+        "decodeId": "int",
+        "decodeStatus": "int",
+        "deviceId": "int",
+        "inputId": "int",
+        "n_layer_count": "int",
+        "protocol": {
+         "gb28181": {
+          "localId": "str",
+          "localIp": "str",
+          "localPort": "int",
+          "platformId": "str",
+          "platformIp": "str",
+          "platformPort": "int",
+          "sipId": "str",
+          "sipPort": "int"
+         },
+         "onvif": {
+          "onvifIp": "str",
+          "onvifPassWord": "str",
+          "onvifType": "int",
+          "onvifUsrName": "str"
+         },
+         "rtsp": {
+          "manufacturer": "int",
+          "rtspIp": "str",
+          "rtspPassWord": "str",
+          "rtspPort": "int",
+          "rtspUrl": "str",
+          "rtspUsrName": "str"
+         },
+         "type": "int"
+        },
+        "resolution": {
+         "framerate": "int",
+         "height": "int",
+         "width": "int"
+        },
+        "slotId": "int",
+        "sourceId": "int",
+        "streamId": "int",
+        "streamIndex": "int",
+        "videoMode": "int"
+       }
+      ],
+      "usedType": "int"
+     }
+    ],
+    "deviceId": "int",
+    "sourceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Read one channel",
+   "path": "/api/ipc/IPCChannelFullDetail",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management ▸ a camera",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "sourceId": "int",
+    "channelId": "int"
+   },
+   "rep": {
+    "channelId": "int",
+    "channelName": "str",
+    "createTime": "str",
+    "decodeCapacity": "int",
+    "pollUsed": "int",
+    "slotId": "int",
+    "sourceId": "int",
+    "sourceName": "str",
+    "status": "int",
+    "streamList": [
+     "str"
+    ],
+    "usedType": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Read the channels free for a mosaic",
+   "path": "/api/ipc/IPCChannelFreeList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management ▸ New (mosaic)",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "sourceId": "int",
+    "slotId": "int",
+    "montageId": "int"
+   },
+   "rep": {
+    "channelList": [
+     {
+      "channelId": "int",
+      "channelName": "str",
+      "createTime": "str",
+      "decodeCapacity": "int",
+      "pollUsed": "int",
+      "slotId": "int",
+      "sourceId": "int",
+      "sourceName": "str",
+      "status": "int",
+      "streamList": [
+       {
+        "channelId": "int",
+        "channelNum": "int",
+        "connectCapacity": "int",
+        "decodeId": "int",
+        "decodeStatus": "int",
+        "deviceId": "int",
+        "inputId": "int",
+        "n_layer_count": "int",
+        "protocol": {
+         "gb28181": {
+          "localId": "str",
+          "localIp": "str",
+          "localPort": "int",
+          "platformId": "str",
+          "platformIp": "str",
+          "platformPort": "int",
+          "sipId": "str",
+          "sipPort": "int"
+         },
+         "onvif": {
+          "onvifIp": "str",
+          "onvifPassWord": "str",
+          "onvifType": "int",
+          "onvifUsrName": "str"
+         },
+         "rtsp": {
+          "manufacturer": "int",
+          "rtspIp": "str",
+          "rtspPassWord": "str",
+          "rtspPort": "int",
+          "rtspUrl": "str",
+          "rtspUsrName": "str"
+         },
+         "type": "int"
+        },
+        "resolution": {
+         "framerate": "int",
+         "height": "int",
+         "width": "int"
+        },
+        "slotId": "int",
+        "sourceId": "int",
+        "streamId": "int",
+        "streamIndex": "int",
+        "videoMode": "int"
+       }
+      ],
+      "usedType": "int"
+     }
+    ],
+    "deviceId": "int",
+    "sourceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Read cameras and channels for the source list",
+   "path": "/api/ipc/IPCSourceChannelList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal ▸ IPC",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "IPC",
+   "name": "Read the camera groups",
+   "path": "/api/ipc/IPCGroupList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management; Programming ▸ Input Signal ▸ IPC",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "deviceId": "int",
+    "groupList": [
+     {
+      "groupId": "int",
+      "groupList": [
+       "str"
+      ],
+      "level": "int",
+      "name": "str",
+      "parentId": "int",
+      "sourceList": [
+       {
+        "sourceId": "int",
+        "sourceType": "int",
+        "zorder": "int"
+       }
+      ],
+      "totalCount": "int",
+      "zorder": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Read the camera mosaics",
+   "path": "/api/ipc/IPCMontageList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management; Programming ▸ Input Signal",
+   "note": "hardwareType, montageList with templates",
+   "cmd": "R0A17",
+   "confidence": "live",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "deviceId": "int",
+    "slotList": [
+     {
+      "deviceId": "int",
+      "hardwareType": "int",
+      "montageList": [
+       {
+        "channelNum": "int",
+        "connectionCapacity": "int",
+        "inputId": "int",
+        "interfaceType": "int",
+        "montageId": "int",
+        "name": "str",
+        "templateList": [
+         {
+          "column": "int",
+          "deviceId": "int",
+          "gridInfo": [
+           {
+            "channel": {
+             "channelId": "int",
+             "channelName": "str",
+             "height": "int",
+             "index": "int",
+             "priority": "int",
+             "sourceName": "str",
+             "streamId": "int",
+             "streamIndex": "int",
+             "width": "int",
+             "x": "int",
+             "y": "int"
+            },
+            "height": "int",
+            "id": "str",
+            "merge": [
+             "int"
+            ],
+            "width": "int",
+            "x": "int",
+            "y": "int"
+           }
+          ],
+          "isUsed": "int",
+          "montageId": "int",
+          "name": "str",
+          "row": "int",
+          "slotId": "int",
+          "streamList": [
+           {
+            "channelId": "int",
+            "channelName": "str",
+            "height": "int",
+            "index": "int",
+            "sourceId": "int",
+            "sourceName": "str",
+            "streamId": "int",
+            "streamIndex": "int",
+            "width": "int",
+            "x": "int",
+            "y": "int"
+           }
+          ],
+          "templateId": "int",
+          "time": "int",
+          "zorder": "int",
+          "inputId": "int"
+         }
+        ]
+       }
+      ],
+      "slotId": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Read the mosaic groups",
+   "path": "/api/ipc/IPCMontageGroupList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "IPC",
+   "name": "Add cameras",
+   "path": "/api/ipc/IPCSourceCreate",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management ▸ New IPC ▸ Add",
+   "note": "GB28181, RTSP or ONVIF; holds the camera's user name and password",
+   "cmd": "W0A04",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "slotId": "int",
+    "endIp": "str",
+    "ipList": [
+     "str"
+    ],
+    "sourceName": "str",
+    "createTime": "str",
+    "ip": "str",
+    "channelList": [
+     {
+      "channelIndex": "int",
+      "channelName": "str",
+      "streamList": [
+       {
+        "streamIndex": "int",
+        "protocol": {
+         "type": "int",
+         "rtsp": {
+          "manufacturer": "int",
+          "rtspUrl": "str",
+          "rtspIp": "str",
+          "rtspPort": "str",
+          "rtspUsrName": "str",
+          "rtspPassWord": "str",
+          "mode": "int"
+         }
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Rename a camera",
+   "path": "/api/ipc/IPCSourceRename",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management ▸ a camera",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "sourceId": "int",
+    "deviceId": "int",
+    "name": "str"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Add channels to a camera",
+   "path": "/api/ipc/IPCChannelAdd",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management ▸ a camera",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "slotId": "int",
+    "sourceId": "int",
+    "channelList": [
+     {
+      "channelIndex": "int",
+      "createTime": "str",
+      "channelName": "str",
+      "streamList": [
+       {
+        "streamIndex": "int",
+        "protocol": {
+         "type": "int",
+         "rtsp": {
+          "manufacturer": "int",
+          "rtspUrl": "str",
+          "rtspUsrName": "str",
+          "rtspIp": "str",
+          "rtspPort": "int",
+          "rtspPassWord": "str"
+         }
+        }
+       }
+      ]
+     }
+    ],
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Change a camera channel",
+   "path": "/api/ipc/IPCChannelEdit",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management ▸ a camera",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "slotId": "int",
+    "sourceId": "int",
+    "channelId": "int",
+    "channelName": "str",
+    "createTime": "str",
+    "deviceId": "int",
+    "status": "int",
+    "streamList": [
+     {
+      "channelId": "int",
+      "connectCapacity": "int",
+      "decodeId": "int",
+      "deviceId": "int",
+      "inputId": "int",
+      "protocol": {
+       "gb28181": {
+        "localId": "str",
+        "localIp": "str",
+        "localPort": "int",
+        "platformId": "str",
+        "platformIp": "str",
+        "platformPort": "int",
+        "sipId": "str",
+        "sipPort": "int"
+       },
+       "onvif": {
+        "onvifIp": "str",
+        "onvifPassWord": "str",
+        "onvifType": "int",
+        "onvifUsrName": "str"
+       },
+       "rtsp": {
+        "manufacturer": "int",
+        "rtspIp": "str",
+        "rtspPassWord": "str",
+        "rtspPort": "int",
+        "rtspUrl": "str",
+        "rtspUsrName": "str"
+       },
+       "type": "int"
+      },
+      "slotId": "int",
+      "sourceId": "int",
+      "status": "int",
+      "streamId": "int",
+      "streamIndex": "int",
+      "videoMode": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Make a camera group",
+   "path": "/api/ipc/IPCGroupCreate",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "zorder": "int",
+    "deviceId": "int",
+    "name": "str",
+    "sourceList": [
+     {
+      "sourceId": "int",
+      "zorder": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Change a camera group",
+   "path": "/api/ipc/IPCGroupUpdate",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "zorder": "int",
+    "deviceId": "int",
+    "name": "str",
+    "groupId": "int",
+    "sourceList": [
+     {
+      "sourceId": "int",
+      "zorder": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Make a camera mosaic",
+   "path": "/api/ipc/IPCMontageTemplateCreate",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management ▸ New ▸ Save",
+   "cmd": "W0A18",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "slotId": "int",
+    "montageId": "int",
+    "name": "str",
+    "isUsed": "int",
+    "row": "int",
+    "column": "int",
+    "streamList": [
+     {
+      "streamId": "int",
+      "x": "int",
+      "y": "int",
+      "width": "int",
+      "height": "int",
+      "channelName": "str",
+      "streamIndex": "int",
+      "index": "int"
+     }
+    ],
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Change a camera mosaic",
+   "path": "/api/ipc/IPCMontageTemplateUpdate",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "slotId": "int",
+    "montageId": "int",
+    "name": "str",
+    "isUsed": "int",
+    "row": "int",
+    "column": "int",
+    "templateId": "int",
+    "deviceId": "int",
+    "streamList": [
+     {
+      "streamId": "int",
+      "x": "int",
+      "y": "int",
+      "width": "int",
+      "height": "int",
+      "channelName": "str",
+      "streamIndex": "int",
+      "index": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Use a mosaic layout",
+   "path": "/api/ipc/IPCMontageTemplateApply",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "slotId": "int",
+    "montageId": "int",
+    "templateId": "int",
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Rename a camera mosaic",
+   "path": "/api/ipc/IPCMontageRename",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ IPC management",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "slotId": "int",
+    "montageId": "int",
+    "name": "str",
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Set an IPC card's mode",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Device ▸ an IPC card; Settings ▸ IPC management",
+   "note": "videoMode 0 mosaic, 1 8 MP, 2 2 MP, 3 4 MP, 4 12 MP",
+   "cmd": "W0117",
+   "match": "/ipc/.*(mode|config)",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "slotId": "int",
+    "videoMode": "int"
+   }
+  },
+  {
+   "area": "IPC",
+   "name": "Set an IPC card's network ports",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Device ▸ an IPC card ▸ Network settings",
+   "match": "/(ipc|device|network)/.*(net|ip)(?!.*list).*",
+   "confidence": "function"
+  },
+  {
+   "area": "IPC",
+   "name": "Delete cameras",
+   "path": "/api/ipc/IPCSourceDelete",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ IPC management ▸ Delete",
+   "cmd": "W0A06",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "sourceList": [
+     {
+      "sourceId": "int"
+     }
+    ],
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Delete camera channels",
+   "path": "/api/ipc/IPCChannelDelete",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ IPC management",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "sourceList": [
+     {
+      "sourceId": "int",
+      "channelList": [
+       {
+        "channelId": "int"
+       }
+      ]
+     }
+    ],
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Delete a camera group",
+   "path": "/api/ipc/IPCGroupDelete",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ IPC management",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "groupList": [
+     {
+      "groupId": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Take a camera out of a group",
+   "path": "/api/ipc/IPCGroupNodeDelete",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ IPC management",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "deviceId": "int",
+    "groupId": "int",
+    "sourceList": [
+     {
+      "sourceId": "int"
+     }
+    ]
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "IPC",
+   "name": "Delete a camera mosaic",
+   "path": "/api/ipc/IPCMontageTemplateDelete",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ IPC management",
+   "cmd": "W0A19",
+   "confidence": "twin",
+   "open": true,
+   "req": {
+    "slotId": "int",
+    "montageId": "int",
+    "templateId": "int",
+    "deviceId": "int"
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "NDI & other sources",
+   "name": "Read the NDI sources",
+   "path": "/api/ndi/list",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal",
+   "note": "searchType, sourceType 8, page; filter by name / id / sourceMode",
+   "cmd": "W0B03",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "NDI & other sources",
+   "name": "Read the fusion sources",
+   "path": "/api/fusionSource/list",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal",
+   "note": "one source made of several; how they are set up isn't documented",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "NDI & other sources",
+   "name": "Read the network source groups",
+   "path": "/api/network/groupList",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Programming ▸ Input Signal",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "NDI & other sources",
+   "name": "Add or change an NDI source",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ NDI",
+   "match": "/ndi/.*(add|create|write|edit|update|enable)",
+   "confidence": "function"
+  },
+  {
+   "area": "NDI & other sources",
+   "name": "Delete an NDI source",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ NDI",
+   "match": "/ndi/.*(del|remove)",
+   "confidence": "function"
+  },
+  {
+   "area": "NDI & other sources",
+   "name": "Make a fusion source",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ fusion sources",
+   "match": "/fusionsource/.*(add|create|write|edit|update)",
+   "confidence": "function"
+  },
+  {
+   "area": "NDI & other sources",
+   "name": "Delete a fusion source",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ fusion sources",
+   "match": "/fusionsource/.*(del|remove)",
+   "confidence": "function"
+  },
+  {
+   "area": "Genlock",
+   "name": "Read genlock",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ Other settings ▸ Genlock",
+   "note": "enable, type 0 genlock, 1 input, 2 free run; inputId; extSignal; refreshRate",
+   "cmd": "R0105",
+   "match": "/(genlock|device)/.*(read|get).*genlock",
+   "confidence": "function"
+  },
+  {
+   "area": "Genlock",
+   "name": "Set genlock",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ Other settings ▸ Genlock",
+   "note": "enable, type 0 genlock, 1 input, 2 free run; inputId. The outputs re-lock",
+   "cmd": "W0105",
+   "match": "/(genlock|device)/.*(write|set|enable|update).*genlock",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "genlockId": "int",
+    "enable": "int",
+    "type": "int",
+    "inputId": "int",
+    "extSignal": "int"
+   }
+  },
+  {
+   "area": "Backup",
+   "name": "Read the delivery mode",
+   "path": "/api/main/readDeliveryMode",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings",
+   "note": "0 as delivered; what the modes mean isn't documented",
+   "confidence": "code",
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "deliveryMode": "int"
+   }
+  },
+  {
+   "area": "Backup",
+   "name": "Save the configuration now",
+   "path": "/api/device/mandatorySave",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Save (top right)",
+   "note": "writes the H's current setup to its memory",
+   "confidence": "code",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "Backup",
+   "name": "Save the configuration to a file",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ Backup management ▸ Export",
+   "note": "a download",
+   "match": "/(backup|device|main)/.*(export|backup.*(down|file)).*",
+   "confidence": "function"
+  },
+  {
+   "area": "Backup",
+   "name": "Load a configuration file",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ Backup management ▸ Import",
+   "note": "replaces screens, colour, EDID, layers, BKG, OSD, presets",
+   "match": "/(backup|device|main)/.*(import|restore|recover).*",
+   "confidence": "function"
+  },
+  {
+   "area": "Backup",
+   "name": "Pair a main and a backup H",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ Backup management",
+   "note": "mainDevIp, backupDevIp, syncCtrlEnable, dataSyncStatus",
+   "match": "/(backup|device|main)/.*(backupdev|sync|maindev|master).*",
+   "confidence": "function"
+  },
+  {
+   "area": "Backup",
+   "name": "Switch between the main and the backup H",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ Backup management",
+   "note": "deviceWorkMode 0 main, 1 backup",
+   "cmd": "W014F",
+   "match": "/(backup|device|main)/.*(workmode|switch(main|dev|backup)).*",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "deviceWorkMode": "int"
+   }
+  },
+  {
+   "area": "Settings",
+   "name": "Read the network settings",
+   "path": "/api/device/readIp",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ Communication settings",
+   "note": "dhcp, address, mask, gateway, DNS (each number by itself)",
+   "confidence": "live",
+   "open": true,
+   "req": {
+    "deviceId": "int"
+   },
+   "rep": {
+    "deviceId": "int",
+    "dhcp": "int",
+    "dns": {
+     "enable": "int",
+     "firstDNS": {
+      "dns0": "int",
+      "dns1": "int",
+      "dns2": "int",
+      "dns3": "int"
+     },
+     "secondDNS": {
+      "dns0": "int",
+      "dns1": "int",
+      "dns2": "int",
+      "dns3": "int"
+     }
+    },
+    "gateway": {
+     "gateway0": "int",
+     "gateway1": "int",
+     "gateway2": "int",
+     "gateway3": "int"
+    },
+    "ip": {
+     "ip0": "int",
+     "ip1": "int",
+     "ip2": "int",
+     "ip3": "int"
+    },
+    "linkStatus": "int",
+    "subnetMask": {
+     "subnetMask0": "int",
+     "subnetMask1": "int",
+     "subnetMask2": "int",
+     "subnetMask3": "int"
+    }
+   },
+   "fields": "open interface"
+  },
+  {
+   "area": "Settings",
+   "name": "Read the language",
+   "path": "/api/main/readLanguageMode",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "every page",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "Settings",
+   "name": "Read how long the H's licence is valid",
+   "path": "/api/device/readEffectiveTime",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "every page; Settings ▸ About us",
+   "note": "the reply's fields weren't kept; the name and the page's authorize window suggest the licence time",
+   "confidence": "live",
+   "req": {
+    "deviceId": "int"
+   }
+  },
+  {
+   "area": "Settings",
+   "name": "Change the language",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Language (top right)",
+   "note": "zh, en, tc, ko; the front panel changes too",
+   "cmd": "W0115",
+   "match": "/(main|device)/.*(write|set|switch).*lang",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "lang": "str"
+   }
+  },
+  {
+   "area": "Settings",
+   "name": "Set the serial port",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ Communication settings ▸ Serial port",
+   "match": "/device/.*(write|set|update).*(serial|uart|com|baud)",
+   "confidence": "function"
+  },
+  {
+   "area": "Settings",
+   "name": "Set the H's IP address",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ Communication settings ▸ IP",
+   "note": "the page (and Open Nova) lose the H when it changes",
+   "match": "/device/.*(write|set|update).*ip$",
+   "confidence": "function"
+  },
+  {
+   "area": "Settings",
+   "name": "Set the clock / NTP",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings",
+   "match": "/device/.*(write|set).*(time|ntp|clock)",
+   "confidence": "function"
+  },
+  {
+   "area": "Settings",
+   "name": "Show layer pictures while editing",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ Other settings ▸ Performance",
+   "match": "/(device|main)/.*(video|stream|perform).*(write|set|enable)",
+   "confidence": "function"
+  },
+  {
+   "area": "Settings",
+   "name": "Read the open interface's keys",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ OpenAPI management",
+   "note": "port 8000; pId and secret key",
+   "match": "/(openapi|open|project|pid|secret)\\w*/.*(list|read)",
+   "confidence": "function"
+  },
+  {
+   "area": "Settings",
+   "name": "Add or change an open interface key",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ OpenAPI management",
+   "match": "/(openapi|open|project|pid|secret)\\w*/.*(add|create|write|update|edit)",
+   "confidence": "function"
+  },
+  {
+   "area": "Settings",
+   "name": "Delete an open interface key",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ OpenAPI management",
+   "match": "/(openapi|open|project|pid|secret)\\w*/.*(del|remove)",
+   "confidence": "function"
+  },
+  {
+   "area": "Settings",
+   "name": "Put your own logo, name and languages on the page",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ About us ▸ own branding",
+   "note": "bkg, icon, logo pictures, language list",
+   "match": "/(main|device|nomark|neutral)\\w*/.*(nomark|neutral|logo|company).*",
+   "confidence": "function"
+  },
+  {
+   "area": "Settings",
+   "name": "Enter a licence code",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings ▸ About us ▸ Authorize",
+   "note": "5-20 letters and numbers",
+   "match": "/device/.*(authoriz|license|licence|activ).*",
+   "confidence": "function"
+  },
+  {
+   "area": "Settings",
+   "name": "Set up central control commands",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": false,
+   "where": "Settings",
+   "note": "cmdList in the shared lists; what the page offers isn't documented",
+   "match": "/(cmd|central|command|device)\\w*/.*(cmd|command).*",
+   "confidence": "function"
+  },
+  {
+   "area": "Settings",
+   "name": "Restart the H",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ Reset ▸ Restart",
+   "cmd": "W010A",
+   "match": "/(device|main|system)/.*(restart|reboot).*",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "type": "int"
+   }
+  },
+  {
+   "area": "Settings",
+   "name": "Reset the H to factory settings",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ Reset ▸ Factory reset",
+   "note": "everything; everything but the IP; everything but IP and EDID",
+   "cmd": "W010B",
+   "match": "/(device|main|system)/.*(factory|reset|recovery).*",
+   "confidence": "function",
+   "req": {
+    "deviceId": "int",
+    "type": "int"
+   }
+  },
+  {
+   "area": "Monitoring & logs",
+   "name": "Read the log",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ Logs",
+   "note": "a function of its own in the permissions (code 50)",
+   "match": "/(log|monitor)\\w*/.*(list|read|get|page).*",
+   "confidence": "function"
+  },
+  {
+   "area": "Monitoring & logs",
+   "name": "Download the log",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ About us ▸ Download log",
+   "note": "a download",
+   "match": "/(log|device|main)\\w*/.*(download|export).*log.*",
+   "confidence": "function"
+  },
+  {
+   "area": "Monitoring & logs",
+   "name": "Delete the log",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ Logs",
+   "match": "/log\\w*/.*(del|clear).*",
+   "confidence": "function"
+  },
+  {
+   "area": "Firmware",
+   "name": "Upload a firmware file",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ Firmware update ▸ Browse",
+   "match": "/(upgrade|update|firmware|device)\\w*/.*(upload|file|pack).*",
+   "confidence": "function"
+  },
+  {
+   "area": "Firmware",
+   "name": "Read the update progress",
+   "path": "",
+   "method": "POST",
+   "write": false,
+   "dangerous": false,
+   "where": "Settings ▸ Firmware update",
+   "match": "/(upgrade|firmware|device)\\w*/.*(progress|status|process).*",
+   "confidence": "function"
+  },
+  {
+   "area": "Firmware",
+   "name": "Update the firmware",
+   "path": "",
+   "method": "POST",
+   "write": true,
+   "dangerous": true,
+   "where": "Settings ▸ Firmware update ▸ Update / Update all",
+   "note": "all cards or chosen ones; the H restarts",
+   "match": "/(upgrade|update|firmware|device)\\w*/.*(start|upgrade|update)(all|card)?$",
+   "confidence": "function"
+  }
+ ]
+}

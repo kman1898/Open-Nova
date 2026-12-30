@@ -84,6 +84,7 @@ function rcvCheck() {
       if (!r.ok) { res[d.id] = { error: r.error }; return; }
       return DRV.post('rcv', '/api/rcv/check', { data: rg.data, name: rg.name, cabinet: cab, family: r.fam, cards: r.list }).then(function (x) {
         res[d.id] = x.ok ? { verdict: x.verdict, cards: r.list, raw: r.raw } : { error: x.error };
+        return x.ok ? DRV.post('rcv', '/api/rcv/lib/current', { cards: r.list }).then(function (y) { res[d.id].back = y.ok ? y.current : null; }, function () { /* the way back is shown as not known */ }) : null;
       });
     }).catch(function (e) { res[d.id] = { error: e.message }; });
   })).then(function () {
@@ -149,6 +150,7 @@ function rcvRender() {
         '<ul>' + g.reasons.map(function (r) { return '<li class="' + r.level + '">' + esc(r.text) + '</li>'; }).join('') +
         g.unknown.map(function (u) { return '<li class="unknown">' + esc(u) + '</li>'; }).join('') + '</ul></div>';
     });
+    if (v.groups.length) h += hcBackHtml(d, x.back, !!id && id.kind === 'ncp');   // the way back (app-hwcopy.js)
     h += '</section>';
   });
   // the file's identity (what it says it is for), from the first verdict
@@ -156,10 +158,12 @@ function rcvRender() {
   if (anyV && anyV.file) h = h.replace('</div>', '<div class="rcv-for">The file is for: <b>' + esc(anyV.file) + '</b></div></div>');
   var done0 = id && id.fileOk && !rg.busy && Object.keys(rg.res).length;
   if (rg.ovr && !(done0 && worst === 'block' && over)) rg.ovr = null;
+  // NovaLCT saves whatever is on the cards as it closes (docs/CAPTURE_LCT_DIALOGS.md): only then is a power cycle no way back
+  var lct = P.devices.some(function (d) { return rg.pick[d.id] && d.hw && d.hw.kind === 'lct'; });
   if (rg.ovr) h += '<section class="rcv-ovr"><h4>Override the check</h4>' +
     '<p>This sends the file to <b>' + over + ' cabinet' + (over === 1 ? '' : 's') + ' the check blocked</b>' + (open ? ' as well as the ' + open + ' it didn’t' : '') + '. You are overriding:</p>' +
     '<ul>' + overWhy.slice(0, 8).map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + (overWhy.length > 8 ? '<li>… and ' + (overWhy.length - 8) + ' more</li>' : '') + '</ul>' +
-    '<p class="hint">A wrong receiving-card file can leave these cabinets dark or garbled until the right file is sent. Nothing is saved afterwards, so a power cycle brings back what they had.</p>' +
+    '<p class="hint">A wrong receiving-card file can leave these cabinets dark or garbled until the right file is sent. ' + (id.kind === 'ncp' ? 'An NCP is stored in the cards as it is sent: a power cycle doesn’t undo it.' : 'Nothing is saved afterwards, so a power cycle brings back what they had' + (lct ? ', unless NovaLCT was closed meanwhile (it saves by itself).' : '.')) + '</p>' +
     '<label class="rcv-ovr-row">Why (kept in the log) <input id="rcvOvrNote" type="text" maxlength="200" placeholder="e.g. vendor confirmed this file for these cabinets" value="' + esc(rg.ovr.note) + '"></label>' +
     '<label class="rcv-ovr-row">Type <b>OVERRIDE</b> to unlock <input id="rcvOvrText" type="text" maxlength="20" autocomplete="off" spellcheck="false" value="' + esc(rg.ovr.text) + '"></label></section>';
   box.innerHTML = h;
@@ -180,7 +184,7 @@ function rcvRender() {
   if (done && (worst === 'ok' || worst === 'info')) b += '<button data-rcvsend="all" class="primary"' + (can ? '' : ' disabled') + why + '>Send to ' + total + ' cabinet' + (total === 1 ? '' : 's') + '</button>';
   if (done && worst === 'block' && over && !rg.ovr) b += '<button data-rcvovr class="danger"' + (can ? '' : ' disabled') + why + '>Override…</button>';
   if (done && rg.ovr) b += '<button data-rcvsend="override" class="danger"' + (can && rcvOvrOk() ? '' : ' disabled') + why + '>Override and send to ' + pl(open + over) + '</button>';
-  $('rcvFoot').innerHTML = b + (done ? '<span class="hint">Not saved afterwards: press Save when the cabinets look right (a power cycle undoes it until then).</span>' : '');
+  $('rcvFoot').innerHTML = b + (done ? '<span class="hint">' + (id.kind === 'ncp' ? 'An NCP is stored in the cards as it is sent: a power cycle doesn’t undo it.' : 'Not saved afterwards: press Save when the cabinets look right (a power cycle undoes it until then' + (lct ? ', or until NovaLCT closes: it saves by itself' : '') + ').') + '</span>' : '');
   var cb = $('rcvCancel'); if (cb && document.activeElement === document.body) cb.focus();
 }
 // Per write target: an NCP's parameter script with its busy polls (helper's estimate, ~35 s), an .rcfgx about 2 s.
@@ -224,7 +228,7 @@ function rcvSend(mode) {
   var n = jobs.reduce(function (a, j) { return a + j.n; }, 0);
   if (!confirm((forced ? 'OVERRIDE: this includes ' + forced + ' cabinet' + (forced === 1 ? '' : 's') + ' the check blocked.\n\n' : '') +
     'Send ' + rg.name + ' to ' + n + ' cabinet' + (n === 1 ? '' : 's') + '?\n\n' + jobs.map(function (j) { return '• ' + deviceLabel(j.d) + ': ' + j.n + ' (' + j.targets.length + ' write target' + (j.targets.length === 1 ? '' : 's') + ')'; }).join('\n') +
-    '\n\nAbout ' + rcvSecs() + ' s per target. It is not saved afterwards.')) return;
+    '\n\nAbout ' + rcvSecs() + ' s per target. ' + (rg.ident.kind === 'ncp' ? 'An NCP is stored in the cards as it is sent.' : 'It is not saved afterwards.'))) return;
   if (!hwBegin('send')) return;
   if (forced) log('rcv_override', { file: rg.name, cabinets: forced, note: rg.ovr.note.trim(), overridden: forcedWhy });
   rg.busy = 'send'; rcvRender();   // monitoring pauses meanwhile, as NovaLCT does
@@ -232,7 +236,7 @@ function rcvSend(mode) {
   return jobs.reduce(function (p, j) {
     return p.then(function () {
       log('rcv_send', { file: rg.name, processor: deviceLabel(j.d), cabinets: j.n, targets: j.targets.length, mode: mode, guard: j.level });
-      return DRV.of(j.d).sendRcvFile(j.d, { data: rg.data, name: rg.name, kind: rg.ident.kind, cabinet: cab, targets: j.targets, verdict: j.level }).then(function (r) {
+      return hcFileBefore(j.d, rg.res[j.d.id].back, j.n, rg.name).then(function (id) { return DRV.of(j.d).sendRcvFile(j.d, { data: rg.data, name: rg.name, kind: rg.ident.kind, cabinet: cab, targets: j.targets, verdict: j.level }).then(function (r) { return r.ok ? hcFileSent(id, rg.name, rg.data, cab).then(function () { return r; }) : r; }); }).then(function (r) {
         out.push(deviceLabel(j.d) + ': ' + (r.ok ? 'sent to ' + j.n : 'failed — ' + r.error));
         if (r.ok) hwMarkUnsaved(j.d, 'receiving-card file ' + rg.name);
       }, function (e) { out.push(deviceLabel(j.d) + ': failed — ' + e.message); });

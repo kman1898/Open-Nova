@@ -76,6 +76,16 @@ fit = [e['name'] for e in rcvlib.entries() if any(x['level'] in ('ok', 'info', '
 print('       fits:', fit)
 ok(any('JP8.9 PRO_1_1_1_1' in n for n in fit) and len(fit) < len(es) / 4, 'matching keeps the JP8.9 NCP and drops most others')
 
+# what the cards run now (the way back before another file is sent)
+def cur(*ids): return rcvlib.current([{'where': {}, 'id': i} for i in ids])
+c0 = cur(card, card)
+ok(len(c0) == 1 and c0[0]['count'] == 2 and c0[0]['ncp'] and any('JP8.9 PRO_1_1_1_1' in f['name'] for f in c0[0]['files']), 'NCP cards: their file is found by the cabinet name')
+ok(all('older firmware' not in f['name'] for f in c0[0]['files']), 'a file with other firmware is not the one they run')
+ok(cur(dict(card, cabinet='Something else'))[0]['files'] == [] and cur(dict(card, mfr='Other maker'))[0]['files'] == [], 'another cabinet or maker: no file')
+rx = dict(card, ncp=False, mfr=None, cabinet=None)
+c1 = cur(card, card, rx, None)
+ok([g['count'] for g in c1] == [2, 1, 1] and all(g['files'] == [] for g in c1[1:]) and c1[-1]['text'], '.rcfgx cards and cards without an answer: listed, no file claimed')
+
 rid = es[0]['id']
 ok(rcvlib.remove(rid) and not any(e['id'] == rid for e in rcvlib.entries()), 'remove takes it out of the library')
 ok(os.path.exists(os.path.join(TMP, '_removed', es[0]['file'])), 'and keeps the file in _removed (never deleted)')

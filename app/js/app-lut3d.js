@@ -125,6 +125,28 @@ function lutCurve(L, c, t) {   // a 1-D table at t (0–1 along it), linear betw
   var x = Math.max(0, Math.min(1, t)) * (L.size1 - 1), i = Math.min(L.size1 - 2, Math.floor(x)), f = x - i;
   return L.d1[i * 3 + c] * (1 - f) + L.d1[(i + 1) * 3 + c] * f;
 }
+// A shaper (1-D curves) before the 3-D table, as Resolve writes: input → curve → position in the 3-D table (its own input
+// range) → trilinear between its points. Sampled on an even lattice of the 3-D table's size.
+function lutShaped(L) {
+  var N = L.size, grid = [], out = new Float32Array(N * N * N * 3), at = [[], [], []], i, c, k;
+  for (i = 0; i < N; i++) {
+    grid.push(i / (N - 1));
+    for (c = 0; c < 3; c++) {
+      var x = Math.max(0, Math.min(1, (lutCurve(L, c, i / (N - 1)) - L.dmin[c]) / (L.dmax[c] - L.dmin[c]))) * (N - 1), lo = Math.min(N - 2, Math.floor(x));
+      at[c].push([lo, x - lo]);
+    }
+  }
+  for (i = 0; i < N * N * N; i++) {
+    var r = at[0][i % N], g = at[1][Math.floor(i / N) % N], b = at[2][Math.floor(i / (N * N))], v = [0, 0, 0];
+    for (k = 0; k < 8; k++) {
+      var w = (k & 1 ? r[1] : 1 - r[1]) * (k & 2 ? g[1] : 1 - g[1]) * (k & 4 ? b[1] : 1 - b[1]); if (!w) continue;
+      var q = (r[0] + (k & 1) + (g[0] + (k >> 1 & 1)) * N + (b[0] + (k >> 2 & 1)) * N * N) * 3;
+      for (c = 0; c < 3; c++) v[c] += w * L.data[q + c];
+    }
+    for (c = 0; c < 3; c++) out[i * 3 + c] = (v[c] - L.dmin[c]) / (L.dmax[c] - L.dmin[c]);
+  }
+  return { N: N, grid: grid, out: out };
+}
 // The point cloud: { N, grid (inputs per axis, 0–1), out: Float32Array of N³ × RGB outputs scaled by the domain (R fastest) }.
 // A 1-D-only file: its three curves applied to a lattice of up to 33 points per axis.
 function lutCloud(L) {
@@ -132,6 +154,7 @@ function lutCloud(L) {
   var N, grid, out, i, c;
   if (L.data) {
     N = L.size; grid = L.grid; out = new Float32Array(L.data.length);
+    if (L.d1) return L.cloud = lutShaped(L);
     for (i = 0; i < out.length; i++) { c = i % 3; out[i] = (L.data[i] - L.dmin[c]) / (L.dmax[c] - L.dmin[c]); }
   } else {
     N = Math.min(33, L.size1); grid = []; for (i = 0; i < N; i++) grid.push(i / (N - 1));

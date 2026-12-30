@@ -102,6 +102,19 @@ helper run's recordings, the writes table has the action of each write, and the 
 - Open a recording… (earlier ones and imported captures), Import capture… (.pcap / .pcapng), Download (.nwl),
   Wireshark .pcap, Wireshark plug-in, Folder.
 
+## Tools ▸ Read Sending Cards (read-only)
+
+Every linked NovaLCT-family processor's sending cards, read and kept as `diagnostics/<day>/senders/HHMMSS_<processor>.json`
+(`novalink.read_senders`, route `/api/hw/read-senders`, in the read-only gate's list): per card the parameters with the
+per-port rectangles (`0x02000000` / `0x02010000` for ports 17+, 1 KB each), the free-route record counts (`0x02030000`),
+the placement tables (`0x03000000`, 4 KB per port, ports 1-32), the per-port table counts (`0x03100000`) and the free-route
+records (`0x03200000`, 16 KB per port), as hex; an area that doesn't answer is `null`. About 3,000 reads per card (half a
+minute or so on an H). Nothing is written. The support
+bundle and the problem report include it (`processors/<n>/sending-cards.json`).
+Why: on an H5 (2026-12-29) Open Nova's Send read back exactly as sent, yet two ports showed shifted pixels until NovaLCT
+sent again; NovaLCT reads its layout record, not these tables, so only a read like this, taken after NovaLCT's Send,
+shows what NovaLCT writes differently.
+
 ## Wireshark
 - **Plug-in** `tools/wireshark/novastar.lua` (also Tools ▸ Diagnostics ▸ Wireshark plug-in; rebuild with
   `python tools/build_wireshark.py`). Copy it into Wireshark's personal plugins folder (Help ▸ About Wireshark ▸ Folders

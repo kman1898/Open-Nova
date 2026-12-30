@@ -162,10 +162,10 @@ def send_token(code, unlock=None):
 # is a write, also a route added later and never listed: it needs the unlock until someone adds it here as a read.
 # Detect (NovaLCT protocol) starts with LCT's broadcast "arrange addresses" (rx 0x01000000 = 00, nothing stored) and Unico /
 # COEX detect ask the processor to refresh its cabinet list, as their own apps do on connect: listed as reads on purpose.
-READ = {'/api/hw/ping', '/api/hw/discover', '/api/hw/links', '/api/hw/serial-ports', '/api/hw/info', '/api/hw/detect',
-        '/api/hw/health', '/api/hw/color-read', '/api/hw/read-layout', '/api/hw/read-backup', '/api/hw/identify', '/api/hw/panels',
-        '/api/hw/hweb/login', '/api/hw/hweb/info', '/api/hw/hweb/forget',
-        '/api/hw/simulate', '/api/hw/nprj', '/api/hw/support', '/api/hw/report', '/api/hw/report/upload', '/api/hw/report/upload-status',   # local / the tester's own report: no processor involved
+READ = {'/api/hw/ping', '/api/hw/livestate', '/api/hw/discover', '/api/hw/links', '/api/hw/serial-ports', '/api/hw/info', '/api/hw/detect',
+        '/api/hw/health', '/api/hw/read-cabinet', '/api/hw/color-read', '/api/hw/color-copy', '/api/hw/gamma-top', '/api/hw/read-layout', '/api/hw/read-backup', '/api/hw/read-senders', '/api/hw/identify', '/api/hw/panels',
+        '/api/hw/hweb/login', '/api/hw/hweb/info', '/api/hw/hweb/brightness', '/api/hw/hweb/forget', '/api/hw/hweb/pages', '/api/hw/hweb/coverage',
+        '/api/hw/simulate', '/api/hw/keep-layout', '/api/hw/nprj', '/api/hw/support', '/api/hw/report', '/api/hw/report/upload', '/api/hw/report/upload-status',   # local / the tester's own report: no processor involved
         '/api/unico/discover', '/api/unico/info', '/api/unico/detect', '/api/unico/inputs', '/api/unico/identify', '/api/unico/health',
         '/api/unico/screen-read', '/api/unico/read-layout', '/api/unico/read-backup', '/api/unico/panels', '/api/unico/presets', '/api/unico/schedules',
         '/api/coex/discover', '/api/coex/info', '/api/coex/inputs', '/api/coex/identify', '/api/coex/detect', '/api/coex/read-layout',
@@ -312,6 +312,20 @@ def session_files(days=None):
 
 
 # ------------------------------------------------------------------ keeping the disk in check (alpha only)
+# Recordings of the H's web page are the reference for replacing it (user, 2026-12-17: "i want to see all web gui stuff ...
+# since in the future we could replace it"): never cleaned up. Its saved files, its relay / Record now recordings, and the
+# side files (<day>/bodies) their long answers are in.
+KEEP_REC = re.compile(r'^\d{4}-\d\d-\d\d/vendor/(?:web/|(?:captures|relay)/[^/]*(?:hweb|H_web))', re.I)
+
+
+def _kept(day_dir, day):
+    """The files of a day that are never cleaned up (KEEP_REC; with them the whole bodies folder)."""
+    all_ = [os.path.join(r, f) for r, _, fs in os.walk(day_dir) for f in fs]
+    rel = lambda p: day + '/' + os.path.relpath(p, day_dir).replace(os.sep, '/')
+    if not any(KEEP_REC.match(rel(p)) for p in all_): return set()
+    return {p for p in all_ if KEEP_REC.match(rel(p)) or rel(p).startswith(day + '/bodies/')}
+
+
 def prune(now=None):
     v = info()
     if not v['alpha']: return []
@@ -321,12 +335,24 @@ def prune(now=None):
     days = sorted(x for x in (os.listdir(D) if os.path.isdir(D) else []) if re.match(r'^\d{4}-\d\d-\d\d$', x))
     for day in days:
         if day < cut:
-            shutil.rmtree(os.path.join(D, day), ignore_errors=True); removed.append(day)
+            keep = _kept(os.path.join(D, day), day)
+            if not keep: shutil.rmtree(os.path.join(D, day), ignore_errors=True); removed.append(day); continue
+            n0 = len(removed)
+            for root, _, fs in os.walk(os.path.join(D, day), topdown=False):
+                for f in fs:
+                    p = os.path.join(root, f)
+                    if p in keep: continue
+                    try: os.remove(p); removed[n0:] = [day + ' (all but the H web page)']
+                    except OSError: pass
+                try: os.rmdir(root)                       # only when empty
+                except OSError: pass
     files = []
     for day in days:
+        keep = _kept(os.path.join(D, day), day)
         for root, _, fs in os.walk(os.path.join(D, day)):
             for f in fs:
                 p = os.path.join(root, f)
+                if p in keep: continue                    # kept, and not counted against keepMB
                 try: files.append((os.path.getmtime(p), os.path.getsize(p), p))
                 except OSError: pass
     total, cap = sum(x[1] for x in files), int(v['keepMB']) * 1024 * 1024
@@ -364,11 +390,16 @@ def prune_daily():
 
 
 # ------------------------------------------------------------------ scrubbing + anonymising
+_KEYS = r'[\w-]{0,40}(?:password|passwd|token|secret)|pwd|pass|passcode|authorization|unlockCode|unlock|username|cookie|sessionId|session_id'
 _SCRUB = [
-    (re.compile(r'(\\?"(?:password|passwd|pwd|pass|passcode|token|accessToken|access_token|refreshToken|authorization|secret|unlockCode|unlock|username|cookie|sessionId|session_id)\\?"\s*:\s*\\?")[^"\\]*(?:\\.[^"\\]*)*?(\\?")', re.I), r'\1<hidden>\2'),
-    (re.compile(r"('(?:password|passwd|pwd|token|authorization|secret|username)'\s*:\s*')[^']*(')", re.I), r'\1<hidden>\2'),
+    # "key": "value" (or a number) in JSON, also JSON inside JSON strings (\"key\":\"value\", any depth: \2 = the backslashes
+    # before each quote of that depth). The value runs to its own closing quote (one inside it has more backslashes) or, cut
+    # short, to the end of the line.
+    (re.compile(r'("(?:%s)(\\*)"\s*:\s*)(?:(\2")(?:[^"\\\r\n]|(?:\2\\){2}|\2\2\\"|\\+(?=[^"\\]))*|-?\d[\d.eE+-]*)' % _KEYS, re.I),
+     lambda m: m.group(1) + (m.group(3) + '<hidden>' if m.group(3) else '%s"<hidden>%s"' % (m.group(2), m.group(2)))),
+    (re.compile(r"('(?:%s)'\s*:\s*)(?:'(?:[^'\\\r\n]|\\.)*'|\"(?:[^\"\\\r\n]|\\.)*\"|-?\d[\d.eE+-]*)" % _KEYS, re.I), r"\1'<hidden>'"),   # a Python dict as text
     (re.compile(r'((?:authorization|cookie|set-cookie|x-auth-token)\s*:\s*)[^\r\n"\\]+', re.I), r'\1<hidden>'),
-    (re.compile(r'([?&](?:token|password|pwd|access_token|sessionid|key)=)[^&\s"\\]+', re.I), r'\1<hidden>'),
+    (re.compile(r'([?&](?:[\w-]{0,40}token|password|pwd|access_token|sessionid|key)=)[^&\s"\\]+', re.I), r'\1<hidden>'),
 ]
 
 
@@ -746,6 +777,29 @@ class FileItem:
         except OSError: return 0
 
 
+_CAP_NAME = re.compile(r'\.(?:pcap|pcapng|cap)\d*$', re.I)
+_LOGIN_CALL = re.compile(rb'(?:POST|PUT) /[^ \r\n]{0,200}login', re.I)
+
+
+def _no_login(name, item):
+    """A raw capture (.pcap) goes into the report byte for byte, so one that holds a web login (the H's web page, Unico, VMP:
+    the user name and password in a form anyone can turn back) stays out, with a note; its decoded .nwl, where logins are
+    hidden, is in the report as always."""
+    if not _CAP_NAME.search(name): return name, item
+    try:
+        if isinstance(item, FileItem):
+            found, tail = False, b''
+            with (gzip.open(item.path, 'rb') if item.gz else open(item.path, 'rb')) as f:
+                for b in iter(lambda: f.read(1 << 22), b''):
+                    if _LOGIN_CALL.search(tail + b): found = True; break
+                    tail = b[-300:]
+        else: found = bool(_LOGIN_CALL.search(item if isinstance(item, bytes) else str(item).encode('utf-8', 'replace')))
+    except OSError: return name, item
+    if not found: return name, item
+    return name + '.LEFT-OUT.txt', ('Left out: this raw capture holds a login (user name and password of a web page). What was said is in the '
+                                    'decoded recording next to it (.nwl), with the login hidden. The capture itself stays on this computer.')
+
+
 def _encoding(head):
     if head[:2] in (b'\xff\xfe', b'\xfe\xff'): return 'utf-16'
     if len(head) > 64 and head[1:64:2].count(0) > 24: return 'utf-16-le'
@@ -807,9 +861,9 @@ def _put(tg, path, name, total, auth=None, chunk=1 << 20, timeout=60):
 
 
 def _upload(name):
-    tg = _upload_target()
-    total = os.path.getsize(report_path(name))
+    tg = None
     try:
+        tg = _upload_target(); total = os.path.getsize(report_path(name))
         # Nextcloud 29+: /public.php/dav/files/<token>/<name>; older ones: /public.php/webdav/<name> with the token as user
         st = _put(tg, '/public.php/dav/files/%s/' % tg['token'], name, total)
         if st in (401, 404, 405):
@@ -818,8 +872,9 @@ def _upload(name):
         ok = 200 <= st < 300
         err = '' if ok else {401: 'the link refused it (is it still shared, upload allowed?)', 403: 'the link doesn’t allow uploads',
                               404: 'the link is gone', 413: 'too big for the server', 507: 'the server is full'}.get(st, 'the server answered %d' % st)
-    except (OSError, KeyError) as e:
+    except Exception as e:  # noqa: BLE001 - whatever it was (a server that doesn't speak HTTP …): said, and it can be sent again
         ok, err = False, '%s: %s' % (type(e).__name__, e)
+        if tg: err = err.replace(tg['token'], '<hidden>')
     with _up_lock: _up.update(state='done' if ok else 'failed', error=err, t=time.time())
     wirelog.mark('Problem report %s: %s%s' % ('uploaded' if ok else 'upload FAILED', name, '' if ok else ' — ' + err), source='alpha')
 
@@ -1058,6 +1113,7 @@ def build_report(p, out_dir=None, helper_logs=8):
     if full and inc['project']:
         try: extra['session'] += [(n, FileItem(fp, text=False)) for n, fp in user_files()]
         except OSError: pass
+    for k in ('session', 'vendor', 'snap'): extra[k] = [_no_login(n, b) for n, b in extra[k]]
     every = [x for k in ('snap', 'rec', 'logs', 'session', 'vendor') for x in extra[k]]
     if full: files += every; left = []
     else: left = _fit(files, every, cap * 1024 * 1024)
@@ -1075,13 +1131,14 @@ def build_report(p, out_dir=None, helper_logs=8):
          'machine': machine, 'left': left, 'maxMB': cap}
     if not inc['system']: (p.get('summary') or {}).get('app', {}).update(browser='(left out)', screen='(left out)')
     files.insert(0, ('REPORT.md', report_md(p, h)))
-    files.append(('helper/version.json', json.dumps(dict(v, line=version_line(), python=h['python'], platform=h['platform']), indent=1)))
+    shown = {k: x for k, x in v.items() if k not in ('reportUpload', 'unlock')}   # the .zip may go to anyone: never the upload link or the unlock hashes
+    files.append(('helper/version.json', json.dumps(dict(shown, line=version_line(), python=h['python'], platform=h['platform']), indent=1)))
     files.append(('helper/helper-errors.json', json.dumps(he, indent=1, default=str)))
     texts = [(n, scrub(b)) if isinstance(b, str) else (n, b) for n, b in files]
     fix = scrub
     if p.get('anonymise'):
         an = Anon([b for _, b in texts if isinstance(b, str)])
-        texts = [(n, an.text(b)) if isinstance(b, str) else (n, b) for n, b in texts]
+        texts = [(an.text(n), an.text(b) if isinstance(b, str) else b) for n, b in texts]   # the names too: many carry the processor's address
         fix = lambda t: an.text(scrub(t))   # noqa: E731 - the streamed files: the same names as the rest
     S = p.get('summary') or {}
     model = next((d.get('modelName') for d in S.get('devices') or [] if d.get('link') and d.get('modelName')), None) or \
@@ -1097,7 +1154,7 @@ def build_report(p, out_dir=None, helper_logs=8):
             if not isinstance(b, FileItem): z.writestr(top + n, b if isinstance(b, bytes) else b.encode('utf-8')); continue
             try: _stream(z, top + n, b, fix)
             except (OSError, EOFError, zlib.error) as e: gone.append('%s: %s' % (n, e))   # removed / locked since it was listed
-        if gone: z.writestr(top + 'NOT-READ.txt', 'Listed but not readable when the report was written:\n' + '\n'.join(gone) + '\n')
+        if gone: z.writestr(top + 'NOT-READ.txt', fix('Listed but not readable when the report was written:\n' + '\n'.join(gone) + '\n'))
     wirelog.mark('Problem report saved: %s (%d files)' % (os.path.basename(path), len(texts)), source='alpha')
     return {'ok': True, 'name': os.path.basename(path), 'path': path, 'dir': d, 'bytes': os.path.getsize(path), 'files': len(texts),
             'os': '%s %s' % (platform.system(), platform.release()), 'version': v['version'], 'build': v['build'],   # for the app's issue text

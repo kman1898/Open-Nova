@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -131,6 +132,7 @@ try:
     # the same build started again: reused, as before
     p2, out2 = start(base, base + 2, os.path.join(TMP, 'data2'), {'HTTP_PROXY': dead, 'http_proxy': dead})
     ok(p2.returncode == 0 and 'already running' in out2 and 'already being served' in out2, 'the same build started again: both reused, exit 0', out2[-400:])
+    ok('This window isn\'t needed' in out2 and 'Leave this window open' not in out2 and 'Leave this window open' in out, '... and it says which window to leave open: the first one, not this one', out2[-400:])
     stop(p2)
 finally:
     stop(p)
@@ -140,6 +142,40 @@ try:
 except OSError: pass
 ok(('Open Nova %s (build %s' % (V['version'], V['build'])) in log and 'novalink helper on' in log and 'Serving ' in log,
    'console.txt in the data folder: the window\'s own lines and the helper\'s / server\'s', log[-400:])
+
+# ------------------------------------------------------------------ the start window killed (Task Manager, a crash): the helper and the server end too
+base = free_block(4)
+p, out = start(base, base + 2, os.path.join(TMP, 'data1b'), None, 'http://127.0.0.1:%d/index.html' % base)
+
+
+def answers(q):
+    try: return get('http://127.0.0.1:%d/' % q, timeout=2) is not None
+    except urllib.error.HTTPError: return True
+    except OSError: return False
+
+
+try:
+    up = answers(base) and answers(base + 2)
+    time.sleep(3); stay = answers(base) and answers(base + 2) and p.poll() is None    # nothing ends while the window is there
+    p.kill(); p.wait(10); t0 = time.time()                                            # only this process: its children get nothing from it
+    while time.time() - t0 < 20 and (answers(base) or answers(base + 2)): time.sleep(0.3)
+    left = [q for q in (base, base + 2) if answers(q)]
+    ok(up and stay and not left, 'the start window killed: the helper and the app server end by themselves (%.1f s)' % (time.time() - t0), left)
+finally:
+    stop(p)
+    for q in (base, base + 2):                                                        # should they not have: never leave them behind
+        if answers(q) and os.name == 'nt':
+            pid = next((x.split()[-1] for x in subprocess.run(['netstat', '-ano', '-p', 'TCP'], capture_output=True, text=True).stdout.splitlines()
+                        if ('127.0.0.1:%d ' % q) in x and '0.0.0.0:0' in x), None)
+            if pid: subprocess.run(['taskkill', '/PID', pid, '/F'], capture_output=True)
+sys.path.insert(0, HERE)
+import netif   # noqa: E402
+ended = threading.Event(); os.environ.pop('OPENNOVA_PARENT', None)
+ok(netif.watch_parent(ended.set) is None, 'started on their own (no OPENNOVA_PARENT): nothing is watched')
+kid = subprocess.Popen([sys.executable, '-I', '-c', 'pass']); kid.wait(); del kid
+os.environ['OPENNOVA_PARENT'] = '999999996'                                           # no such process: gone before we looked
+t = netif.watch_parent(ended.set); t.join(5)
+ok(ended.is_set() and 'OPENNOVA_PARENT' not in os.environ, 'the start window already gone: ended at once; the variable is not passed on')
 
 # ------------------------------------------------------------------ app port held by another program: the next free one, one line
 base = free_block(5)

@@ -52,8 +52,11 @@ ROOT_FILES = ['opennova.py', 'Start Open Nova.command', 'Start Open Nova.bat', '
 APP_FILES = ['index.html', 'app.css', 'polish.css', 'scr.js', 'scfg.js', 'hwsend.js', 'unicosend.js', 'serve.py', 'serve.ps1', 'version.json', 'icon.svg']
 APP_DIRS = ['js', 'tests', 'looks', 'fonts']
 TOOLS = ['novalink.py', 'unicolink.py', 'coexlink.py', 'rcvfile.py', 'rcvguard.py', 'rcvlib.py', 'vmpproject.py', 'netif.py', 'sysdiag.py', 'hweb.py',
-         'wirelog.py', 'alpha.py', 'vendortap.py', 'usbcap.py', 'usbauto.py', 'netcap.py', 'netcap_worker.py', 'usbpcap.json', 'tg_registers.json', 'wireshark/novastar.lua', 'get-python.ps1', 'get-python.sh']
+         'wirelog.py', 'alpha.py', 'vendortap.py', 'usbcap.py', 'usbauto.py', 'netcap.py', 'netcap_worker.py', 'netyield.py', 'livestate.py', 'livetap.py', 'panels.py', 'hwebmap.py', 'hweb_api.json', 'usbpcap.json', 'tg_registers.json', 'wireshark/novastar.lua', 'get-python.ps1', 'get-python.sh']
 EXEC = ('.command', '.sh')
+# each system's zip carries only its own starter (user, 2026-12-30: no .bat in the Mac folder, no .command / .sh on Windows);
+# the plain zip (no Python) keeps all three
+STARTERS = {'windows': 'Start Open Nova.bat', 'mac': 'Start Open Nova.command', 'linux': 'start-open-nova.sh'}
 PRIVATE = ('app/data', 'diagnostics', 'Samples', 'test-data', 'tools/novalink_logs', 'tools/novalink_sim', 'alpha-settings.json', 'app/out')
 
 
@@ -203,7 +206,9 @@ def with_python(zp, name, out):
         dst = os.path.join(out, '%s-%s.zip' % (name, system))
         if os.path.exists(dst): os.replace(dst, dst[:-4] + '_prev.zip')
         with zipfile.ZipFile(zp) as src, zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as z:
-            for info in src.infolist(): z.writestr(info, src.read(info))
+            for info in src.infolist():
+                if info.filename.count('/') == 1 and info.filename.split('/')[1] in STARTERS.values() and info.filename.split('/')[1] != STARTERS[system]: continue
+                z.writestr(info, src.read(info))
             for _, n, url, sha in mine:              # already compressed: stored as they are
                 info = zipfile.ZipInfo(name + '/python-dist/' + n, time.localtime(os.path.getmtime(python_archive(cache, n, url, sha)))[:6])
                 info.compress_type, info.create_system, info.external_attr = zipfile.ZIP_STORED, 3, 0o100644 << 16
@@ -224,6 +229,24 @@ def with_python(zp, name, out):
         made.append(dst)
         print('%s  (+ Python: %s%s, %d MB)' % (dst, ', '.join(n for _, n, _, _ in mine), ''.join(' + ' + e['path'] for e in libs), os.path.getsize(dst) >> 20))
     return made
+
+
+def built_before(version, dirs):
+    """{code hash: zip} of every alpha zip already built as this version (in dirs and their folders). The hash is the
+    build id's part after the date, so the same code rebuilt on another day matches."""
+    seen = {}
+    for d in dirs:
+        for root, _, names in os.walk(d):
+            for n in names:
+                if not (n.startswith('OpenNova-%s-alpha' % version) and n.endswith('.zip')): continue
+                p = os.path.join(root, n)
+                try:
+                    with zipfile.ZipFile(p) as z:
+                        vj = [i for i in z.namelist() if i.endswith('/app/version.json') and i.count('/') == 2]
+                        v = json.loads(z.read(vj[0]).decode('utf-8-sig')) if vj else {}
+                except (OSError, zipfile.BadZipFile, ValueError, KeyError): continue
+                if v.get('version') == version and '-' in str(v.get('build', '')): seen.setdefault(v['build'].split('-', 1)[1], p)
+    return seen
 
 
 def main(argv, ask=getpass.getpass):
@@ -262,6 +285,13 @@ def main(argv, ask=getpass.getpass):
         for arc in sorted(data):
             if arc != 'app/version.json': h.update(arc.encode('utf-8') + b'\0' + data[arc][0])
         ver = dict(ver, channel='alpha', readOnly=True, build=bt.strftime('%Y%m%d') + '-' + h.hexdigest()[:8])
+        # one number, one build (user, 2026-12-18: "please stop overwriting the same number"): different code under a
+        # version already built (dist, or parked/dist-old for the default dist) stops here; the same code may be rebuilt
+        old = {k: p for k, p in built_before(ver['version'], [out] + ([os.path.join(NOVA, 'parked', 'dist-old')]
+                                                                    if '--out' not in argv else [])).items() if k != h.hexdigest()[:8]}
+        if old:
+            raise SystemExit('%s was already built from different code (%s). Bump "version" in app/version.json '
+                             '(one number, one build).' % (ver['version'], ', '.join(sorted(os.path.basename(p) for p in old.values()))))
         if '--contact' in argv: ver['reportContact'] = argv[argv.index('--contact') + 1]
         elif os.environ.get('OPENNOVA_REPORT_CONTACT'): ver['reportContact'] = os.environ['OPENNOVA_REPORT_CONTACT']
         if '--upload' in argv: ver['reportUpload'] = argv[argv.index('--upload') + 1]

@@ -15,6 +15,9 @@ ok(bytes(pal, 1927.8) === '6C330703A80301074B', 'NovaLCT’s PAL Send: 6C 33 07 
 ok(bytes(ntsc, 2686) === 'DA0A0400E0130005' + '70', 'NovaLCT’s NTSC Send: DA 0A 04 | 00 E0 13 | 00 05 70 (' + bytes(ntsc, 2686) + ')');
 ok(bytes(pal, 600) === '210F02013401000217', 'NovaLCT’s default target (white 600): 21 0F 02 | 01 34 01 | 00 02 17 (' + bytes(pal, 600) + ')');
 
+// the user's hand calibration (2026-12-23, typed into NovaLCT and measured good on the wall): this window gives the same bytes
+var hand = { type: 'custom', orig: O, prims: [[.592, .3345], [.3069, .6366], [.1484, .0503]], white: [.2544, .2407, 2873.6] }, hb = X.gmBuild(hand);
+ok(!hb.error && hb.mb.join(' ') === '139 69 22 13 236 0 5 4 234', 'the user’s hand primaries and white: the matrix that worked on the wall, byte for byte (' + hb.mb.join(' ') + ') ' + (hb.error || ''));
 var ow = X.gmWhite(O);
 ok(Math.abs(ow[0] - .2596) < .0002 && Math.abs(ow[1] - .2393) < .0002 && Math.abs(ow[2] - 3000) < .1, 'the original white from the three LEDs: 0.2596 / 0.2393, 3000');
 var f = X.gmFit(O, pal, W);

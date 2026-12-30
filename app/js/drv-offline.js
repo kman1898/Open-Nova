@@ -84,6 +84,8 @@ var DRV_OFFLINE = {
   readLayout: function (d) {
     return Promise.resolve(drvResult(true, { simulated: true, cabinets: DRV_OFFLINE.cabs(d).map(function (x) { return { card: x.card, port: x.port, index: x.index, x: x.c.x, y: x.c.y, w: x.c.width, h: x.c.height }; }) }));
   },
+  // what the last simulated Send put there (app-hwcopy.js copies it before the next one); readLayout stays "as placed"
+  heldLayout: function (d) { var s = DRV_OFFLINE.state(d).held; return Promise.resolve(drvResult(true, { cabinets: s ? s.cabinets : [], pairs: s ? s.pairs : [] })); },
   readBackup: function (d) {
     var s = DRV_OFFLINE.state(d), pairs = s.backup || hwPairs(d);
     return Promise.resolve(drvResult(true, { pairs: pairs.map(function (q) { return [q.ps, q.pp, q.bs, q.bp]; }), roles: [] }));
@@ -108,7 +110,8 @@ var DRV_OFFLINE = {
       return Promise.resolve(drvResult(true, { frames: 0, count: 0, warnings: [], text: 'Simulated: backup ' + (p.pairs.length ? p.pairs.length + ' pair' + (p.pairs.length === 1 ? '' : 's') : 'cleared') + ' — nothing sent' }));
     }
     s.backup = hwPairs(d).map(function (q) { return { ps: q.ps, pp: q.pp, bs: q.bs, bp: q.bp }; });   // a layout Send carries the pairs too
-    return Promise.resolve(drvResult(true, { count: plan.count, frames: 0, warnings: [], text: 'Simulated: ' + plan.count + ' cabinets checked — nothing was sent (no hardware)' }));
+    var pairs = s.backup.map(function (q) { return [q.ps, q.pp, q.bs, q.bp]; });
+    return DRV_OFFLINE.readLayout(d).then(function (r) { s.held = { cabinets: r.cabinets, pairs: pairs }; }).then(function () { return drvResult(true, { count: plan.count, frames: 0, warnings: [], text: 'Simulated: ' + plan.count + ' cabinets checked — nothing was sent (no hardware)' }); });
   },
   save: function (d) { DRV_OFFLINE.state(d).saved = Date.now(); return Promise.resolve(drvResult(true, { frames: 0, text: 'Simulated Save — nothing was stored (no hardware)' })); },
   // ---------------------------------------------------------------- show / test
@@ -189,6 +192,13 @@ var DRV_OFFLINE = {
     var h = { at: Date.now(), ports: ports, cabinets: cabinets, events: [], simulated: true, extras: fam === 'lct' };
     if (fam !== 'lct') h.device = { temp: Math.round((41 + Math.sin(t / 300)) * 10) / 10, voltage: 12.1, fans: [] };
     return Promise.resolve(drvResult(true, { health: h }));
+  },
+  // Read now (Monitor side panel): the simulated cabinet as the next reading would give it
+  readCabinet: function (d, card, port, index) {
+    return DRV_OFFLINE.monitor(d).then(function (r) {
+      var c = r.ok && r.health && r.health.cabinets.filter(function (x) { return x.card === card && x.port === port && x.index === index; })[0];
+      return c ? drvResult(true, { cabinet: Object.assign({ ms: 0 }, c) }) : drvResult(false, { error: 'no such cabinet' });
+    });
   },
   clearErrors: function (d, targets) {
     var s = DRV_OFFLINE.state(d), n = 0;

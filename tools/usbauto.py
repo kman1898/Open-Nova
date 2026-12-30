@@ -12,7 +12,9 @@ through cfgmgr32; no libusb walk unless the device just came) and moves between 
   armed       the device is here and NovaLCT isn't running: Open Nova may use it, and the bridge (vendortap.BridgeRelay)
               is armed, so a NovaLCT opened later finds the controller through Open Nova (127.0.0.42) and is recorded
   waiting     NovaLCT runs and the bridge is armed: give it LCT_CONNECT_WAIT s to connect through it
-  bridged     NovaLCT connected through the bridge: both work, everything is recorded (sticky until NovaLCT exits)
+  bridged     NovaLCT connected through the bridge: everything is recorded (sticky until NovaLCT exits); while NovaLCT's
+              connection is open the controller is NovaLCT's alone (vendortap.BridgeRelay._hold: Open Nova's own requests
+              are refused "busy", so they never land between NovaLCT's frames), shared again when it disconnects
   released    NovaLCT didn't connect in time, or it already had the device (the bridge couldn't open it): the bridge
               and Open Nova's own link let go (novalink.usb_yield: Open Nova doesn't open it again while NovaLCT runs),
               and USBPcap records it passively (tools/usbcap.py) when installed and the tester allowed it this session;
@@ -112,7 +114,9 @@ def win_processes():
     except (OSError, AttributeError, ValueError):
         pass
     vt = _vt()
-    return vt.parse_tasklist(vt._run(['tasklist', '/FO', 'CSV', '/NH'], 15))
+    out = vt.parse_tasklist(vt._run(['tasklist', '/FO', 'CSV', '/NH'], 15))
+    if not out: raise OSError('the process list couldn’t be read')       # never empty: "NovaLCT isn't running" would be a guess
+    return out
 
 
 class Env:
@@ -484,7 +488,12 @@ class Coordinator:
             say = '%s on USB · ready for Open Nova and NovaLCT' % dv if self.dev['kind'] == 'usb' else '%s · ready for Open Nova and NovaLCT' % dv
             tip = 'Open NovaLCT as usual: it finds the controller through Open Nova (127.0.0.42) and everything it sends is recorded.'
         elif st == 'waiting': say, tip = 'NovaLCT is open · waiting for it to connect through Open Nova', 'If it doesn’t within %g s, Open Nova lets go of the controller so NovaLCT can use it directly.' % LCT_CONNECT_WAIT
-        elif st == 'bridged': say, tip = 'NovaLCT connected through Open Nova · recording', 'NovaLCT and Open Nova share the controller; both sides are recorded (Tools ▸ Diagnostics).'
+        elif st == 'bridged':
+            r = self.env.relay() or {}; no = 'the recording is full' if r.get('full') else 'the recording can’t be written' if r.get('writeError') else ''
+            say = 'NovaLCT connected through Open Nova · ' + ('not recorded: %s' % no if no else 'recording')
+            tip = 'NovaLCT has the controller while it is connected (Open Nova’s Monitor pauses meanwhile); ' + (
+                'it works on, only the recording stopped%s.' % (' (%s)' % r['writeError'] if r.get('writeError') else ': close NovaLCT and open it again for a new one') if no
+                else 'everything is recorded (Tools ▸ Diagnostics).')
         elif st == 'busy': say, tip = '%s is in use by another program · trying again' % dv, self.arm_err
         elif st == 'error': say, tip = '%s: NovaLCT can’t reach it through Open Nova' % dv, self.arm_err + ' Open Nova still uses it itself.'
         else:   # released

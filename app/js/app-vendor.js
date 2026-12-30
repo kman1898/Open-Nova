@@ -11,6 +11,10 @@
 //     port (NovaPro HD has no Ethernet): the processor field takes "USB" or a COM port (vnd.tg: what the helper found).
 //   - USB capture (tools/usbcap.py, docs/USB_CAPTURE.md): USBPcap records NovaLCT <-> a USB-only controller while NovaLCT
 //     keeps it; Install USB capture… (USBPcap's own installer, once, then a restart), Start (Windows asks once) / Stop.
+//   - H web page (user, 2026-12-17: "what i want is to see all web gui stuff so that needs to be built as well since in the
+//     future we could replace it"): Record now (everything to and from that H, only a browser needed: netcap net-record),
+//     Through the relay (its page at the relay's address: vendortap hweb), Save its files (hweb.pages, GET only), and
+//     how many of its functions the recordings hold (tools/hwebmap.py). Also from the H's Hardware card: Web page….
 //   - USB, automatic (tools/usbauto.py; user, 2026-11-16: "i dont want them to have to choose the bridge"): the helper decides
 //     between Open Nova + the bridge and USB capture by itself. One status line (vndAutoHtml) in the Device panel, the Add
 //     processor list and here; its only buttons are the two one-time steps (Install USB capture, Allow USB recording). The
@@ -21,7 +25,7 @@
 //     (Windows asks once per session). The relay is the expert option under Advanced.
 // Owns: vnd, VND_FAM, vndPost, vndKb, vndOpen, vndClose, vndLoad, vndRender, vndSteps, vndImport, vndCapture,
 // vndRelay, vndPoll, vndBindDlg, bindVendor, vndUsbSec, vndUsb, vndUsbWait, vndAuto, vndAutoPoll, vndAutoHtml, vndAutoShow, vndAutoGo,
-// vndNet, vndNetGo.
+// vndNet, vndNetGo, vndWeb, vndWebHs, vndWebHost, vndWebOpen, vndWebHtml, vndWebGo, vndWebSeen.
 // Depends on: app-core ($, esc, toast), app-log (log), drv-core (DRV), app-rcvguard (rcvB64), app-shell (setTab),
 // app-diag (dgOpen), app-hardware (hw), app-devices (devPick), all at run time. Builds its own dialog (#vndDlg) on first open.
 // Classic script, not an ES module (see app-core.js); every top-level name is a shared global.
@@ -31,6 +35,7 @@ var vnd = { det: null, logs: null, files: [], ifaces: null, cap: null, fam: 'lct
   kind: 'lct', target: '', relayIp: '', busy: '', timer: 0, open: {}, tg: null, usb: null };
 var vndAuto = { st: null, timer: 0, key: '', fails: 0 };   // the USB coordinator's last status (helper: usb-auto)
 var vndNet = { st: null, key: '' };                         // network recording's last status (helper: net-auto)
+var vndWeb = { host: '', cov: null, busy: '', files: null, area: {} };   // the H web page: which H, hwebmap's last answer
 var VND_FAM = [['lct', 'NovaLCT'], ['unico', 'Unico'], ['coex', 'VMP / COEX'], ['host', 'One processor']];
 
 function vndPost(path, body) {   // straight to the helper (not DRV.post: nothing here writes to a processor)
@@ -50,7 +55,7 @@ function vndOpen() {
       '<button id="vndRefresh" title="Look again">Refresh</button><span class="grow"></span><button id="vndDone" class="primary">Close</button></div></div>';
     document.body.appendChild(d); vndBindDlg(d);
   }
-  d.hidden = false; log('vendor_open', {}); vndLoad(true);
+  d.hidden = false; log('vendor_open', {}); vndLoad(true); if (vndWebHs().length) vndWebSeen();
 }
 function vndClose() { var d = $('vndDlg'); if (d) d.hidden = true; clearTimeout(vnd.timer); }
 function vndLoad(refresh) {
@@ -68,7 +73,10 @@ function vndPoll() {   // relay / capture counters while the window is open and 
   if (!d || d.hidden || !run) return;
   vnd.timer = setTimeout(function () {
     Promise.all([vndPost('relay-status', {}), vndPost('capture-status', {}), vndPost('usb-status', {})]).then(function (r) {
-      if (vnd.det) vnd.det.relays = r[0].relays || []; vnd.cap = r[1].capture; if (vnd.usb) vnd.usb.capture = r[2].capture; vndRender(); vndPoll();
+      if (vnd.det) vnd.det.relays = r[0].relays || []; vnd.cap = r[1].capture; if (vnd.usb) vnd.usb.capture = r[2].capture;
+      var a = document.activeElement;   // a redraw would close the list / drop the text being typed: next round
+      if (!(a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && a.closest('#vndBody'))) vndRender();
+      vndPoll();
     }, function () { vndPoll(); });
   }, 2000);
 }
@@ -95,7 +103,7 @@ function vndRender() {
   var sec = function (id, title, sum, body) {
     return '<details class="vnd-sec" data-vsec="' + id + '"' + (vnd.open[id] ? ' open' : '') + '><summary><b>' + title + '</b>' + (sum ? ' <span class="hint">' + sum + '</span>' : '') + '</summary>' + body + '</details>';
   };
-  h += '<div id="vndAutoBox">' + vndAutoHtml('vnd') + '</div>';
+  h += '<div id="vndAutoBox">' + vndAutoHtml('vnd') + '</div>' + vndWebHtml(sec);
   // on this computer
   h += '<h3>On this computer' + (vnd.busy === 'load' ? ' <span class="hint">looking…</span>' : '') + '</h3>';
   if (D.apps.length) {
@@ -130,10 +138,10 @@ function vndRender() {
         '<label title="Stops by itself after this long">min <input id="vndMin" type="number" min="1" max="240" value="' + vnd.minutes + '"></label><button type="button" id="vndCapGo">Start here</button>') + '</div>' : ''));
   // Advanced: the hand controls (USB capture, the relay); the automatic USB handling above needs none of them
   var R = (D.relays || []), on = R.filter(function (r) { return r.kind === vnd.kind; })[0], adv = vndUsbSec(sec);
-  adv += sec('relay', 'Relay <span class="vnd-exp">expert option · experimental</span>', R.length ? R.map(function (r) { return r.name + ' running'; }).join(', ') : '',
+  adv += sec('relay', 'Relay <span class="vnd-exp">expert option · experimental</span>', R.length ? R.map(function (r) { return esc(r.name) + ' running' + (r.full ? ' — recording full, not recorded any more' : r.writeError ? ' — not recorded: ' + esc(r.writeError) : ''); }).join(', ') : '',
     '<p class="hint" title="NovaLCT: the relay answers NovaLCT’s search from the relay address with the processor’s own reply. Unico: the same for UCenter. VMP: XCenter is told about the relay address. The vendor app may still find the real processor too — then use the relay’s entry, or a second network adapter / another computer for the vendor app. Nothing is changed on the way; what the vendor app sends is sent (Open Nova’s read-only lock doesn’t cover it).">' +
     'Not needed to record NovaLCT, VMP or Unico: that happens by itself while they’re open (the line at the top). The relay puts Open Nova in the middle instead — the NovaStar app connects to the relay address and every byte goes on unchanged. Hover for the limits.</p>' +
-    '<div class="vnd-row"><select id="vndKind" title="Which NovaStar app"' + (on ? ' disabled' : '') + '>' + VND_FAM.slice(0, 3).map(function (x) { return '<option value="' + x[0] + '"' + (vnd.kind === x[0] ? ' selected' : '') + '>' + x[1] + '</option>'; }).join('') + '</select>' +
+    '<div class="vnd-row"><select id="vndKind" title="Which NovaStar app"' + (on ? ' disabled' : '') + '>' + VND_FAM.slice(0, 3).concat([['hweb', 'H web page']]).map(function (x) { return '<option value="' + x[0] + '"' + (vnd.kind === x[0] ? ' selected' : '') + '>' + x[1] + '</option>'; }).join('') + '</select>' +
     '<input id="vndTarget" type="text" spellcheck="false" list="vndTargets" placeholder="' + (vnd.kind === 'lct' ? 'processor IP, USB or COM' : 'processor IP') + '" title="The real processor’s address.' +
     (vnd.kind === 'lct' ? ' NovaLCT: also USB (NovaStar’s USB device, e.g. NovaPro HD) or a COM port — Open Nova then holds it, so close NovaLCT first and open it again once the relay runs' : '') + '" value="' + esc(on ? on.target : vnd.target) + '"' + (on ? ' disabled' : '') + '>' +
     '<datalist id="vndTargets">' + (vnd.kind === 'lct' && vnd.tg ? [['USB', (vnd.tg.usb.length ? '' : 'none found · ') + 'NovaStar USB device']].concat(vnd.tg.usb.length > 1 ? vnd.tg.usb.map(function (u) { return [u.host, u.label]; }) : [],
@@ -145,7 +153,8 @@ function vndRender() {
       return '<p class="hint vnd-st">' + esc(r.name) + ': ' + esc(r.relayIp) + ':' + esc(r.ports.join('+')) + ' → ' + esc(r.bridge ? r.bridge + (r.model ? ' (' + r.model + ')' : '') : r.target) +
         (r.bridge ? ' <span title="' + esc(r.device + ' · NovaLCT’s search is answered by the relay: ' + r.answer + ' · ' + (r.timeouts || 0) + ' requests without a reply') + '">ⓘ</span>' : '') + ' · ' + r.clients + ' connected (' + r.opened + ' so far) · ' +
         (cn.tg || 0) + ' frames, ' + (cn.http || 0) + ' web calls, ' + (cn.ws || 0) + ' WebSocket · ' + vndKb(r.up) + ' up, ' + vndKb(r.down) + ' down' +
-        (r.kind !== 'coex' ? ' · searches answered ' + r.answers : '') + (r.notes.length ? '<br>' + esc(r.notes.join(' · ')) : '') +
+        (r.url ? ' · <a href="' + esc(r.url) + '" target="_blank" rel="noopener">' + esc(r.url) + '</a>' : '') +
+        (r.kind !== 'coex' && r.kind !== 'hweb' ? ' · searches answered ' + r.answers : '') + (r.notes.length ? '<br>' + esc(r.notes.join(' · ')) : '') +
         (r.errors.length ? '<br><span class="bk-err">' + esc(r.errors[r.errors.length - 1]) + '</span>' : '') + '</p>';
     }).join(''));
   h += sec('adv', 'Advanced', R.length ? R.map(function (r) { return r.name + ' relay running'; }).join(', ') : 'by hand', '<p class="hint">USB and NovaLCT / VMP / Unico on the network are recorded by themselves (the lines at the top). These are for doing it by hand.</p>' + adv);
@@ -295,10 +304,67 @@ function vndRelay(go) {
     if (!r.ok) { vndRender(); return toast('Relay: ' + r.error); }
     vnd.det.relays = r.relays || [];
     var x = r.relay, app = (VND_FAM.filter(function (f) { return f[0] === x.kind; })[0] || [0, 'the app'])[1];
-    toast('Relay on ' + x.relayIp + (x.bridge ? ' for the ' + (x.model || 'controller') + ' on ' + x.bridge + ' — now open NovaLCT and use the one at ' + x.relayIp :
+    if (x.url) toast('Relay running — open ' + x.url + ' in a browser on this computer');
+    else toast('Relay on ' + x.relayIp + (x.bridge ? ' for the ' + (x.model || 'controller') + ' on ' + x.bridge + ' — now open NovaLCT and use the one at ' + x.relayIp :
       ' — now find the processor in ' + app + (x.kind === 'coex' ? ' (it appears at ' + x.relayIp + ':' + x.ports[0] + ')' : ' (use the one at ' + x.relayIp + ')')));
     vndRender(); vndPoll();
   }, function (e) { vnd.busy = ''; vndRender(); toast(e.message); });
+}
+// ---- the H's own web page
+function vndWebHs() { return typeof P === 'undefined' ? [] : P.devices.filter(function (d) { return olIsH(d); }); }
+function vndWebHost() {
+  var hs = vndWebHs().map(function (d) { return String(d.hw.host); });
+  return hs.indexOf(vndWeb.host) >= 0 ? vndWeb.host : hs[0] || '';
+}
+function vndWebOpen(d) { vndWeb.host = d && d.hw ? String(d.hw.host) : ''; vnd.open.web = true; vndOpen(); }
+function vndWebHtml(sec) {
+  var hs = vndWebHs(); if (!hs.length) return '';
+  var host = vndWebHost(), m = vndNet.st && vndNet.st.manual || {}, on = m.on && (m.hosts || []).indexOf(host) >= 0, c = vndWeb.cov;
+  var rl = (vnd.det && vnd.det.relays || []).filter(function (r) { return r.kind === 'hweb'; })[0];
+  var sum = (on ? 'recording' : rl ? 'relay running' : 'not recording') + (c && c.ok ? ' · ' + c.seen + ' of ' + c.total + ' functions recorded' : '');
+  var by = {}; ((c && c.unseen) || []).forEach(function (u) { (by[u.area] = by[u.area] || []).push(u); });
+  return sec('web', 'H web page', sum,
+    '<div class="vnd-row">' + (hs.length > 1 ? '<select id="vndWebSel" title="Which H">' + hs.map(function (d) { return '<option value="' + esc(d.hw.host) + '"' + (d.hw.host === host ? ' selected' : '') + '>' + esc(d.name + ' · ' + d.hw.host) + '</option>'; }).join('') + '</select>' : '') +
+    (on ? '<button type="button" class="primary" data-vweb="stop">Stop recording</button>' :
+      '<button type="button" class="primary" data-vweb="record"' + (vndWeb.busy === 'record' ? ' disabled' : '') + ' title="Records everything to and from ' + esc(host) + ' while you use its web page in a browser on this computer. Open Nova only listens. ' + (vnd.det && vnd.det.platform === 'darwin' ? 'macOS asks for your password.' : 'Windows asks for permission.') + '">Record now</button>') +
+    '<a class="btn" href="http://' + esc(host) + '/" target="_blank" rel="noopener" data-vweb="page" title="The H’s own web page, in a new tab">Open web page</a>' +
+    (rl ? '<button type="button" data-vweb="relaystop" title="' + esc(rl.url) + '">Stop relay</button><a class="btn" href="' + esc(rl.url) + '" target="_blank" rel="noopener">Open through relay</a>' :
+      '<button type="button" data-vweb="relay" title="Without the recorder: opens the same page at an address on this computer and records it on the way. Use this if Record now doesn’t start.">Use the relay</button>') +
+    '<button type="button" data-vweb="files"' + (vndWeb.busy === 'files' ? ' disabled' : '') + ' title="Saves the page’s own files from this H (read-only), so its functions can be listed for exactly this firmware">' + (vndWeb.busy === 'files' ? 'Saving…' : 'Save its files') + '</button></div>' +
+    (c && !c.ok ? '<p class="hint bk-err">' + esc(c.error || 'The recordings couldn’t be read') + '</p>' : '') +
+    (c && c.ok && c.unseen.length ? '<details class="vnd-sec" data-varea="*"' + (vndWeb.area['*'] ? ' open' : '') + '><summary title="Use these on the H’s web page while it records. Leave the ⚠ ones unless the H is spare.">Not recorded yet <span class="hint">' + c.unseen.length + '</span></summary>' + Object.keys(by).map(function (a) {
+      return '<details class="vnd-sec" data-varea="' + esc(a) + '"' + (vndWeb.area[a] ? ' open' : '') + '><summary>' + esc(a) + ' <span class="hint">' + by[a].length + '</span></summary><ul class="vnd-list">' + by[a].map(function (u) {
+        return '<li title="' + esc(u.path) + '">' + esc(u.name || u.path) + (u.where ? ' <span class="hint">' + esc(u.where) + '</span>' : '') +
+          (u.dangerous ? ' <span class="bk-err">⚠ restarts or erases</span>' : u.write ? ' <span class="hint">· changes a setting</span>' : '') + '</li>';
+      }).join('') + '</ul></details>';
+    }).join('') + '</details>' : ''));
+}
+function vndWebSeen() {   // what the recordings hold (the helper reads the files: no processor involved)
+  return DRV.post('lct', '/api/hw/hweb/coverage', {}).then(function (r) { vndWeb.cov = r; vndRender(); }, function (e) { vndWeb.cov = { ok: false, error: e.message }; vndRender(); });
+}
+function vndWebGo(what) {
+  var host = vndWebHost(), fail = function (e) { vndWeb.busy = ''; vndRender(); toast(e.message); };
+  log('h_web_page', { what: what, host: host });
+  if (what === 'page') return;                                   // the link itself opens it
+  if (what === 'record' || what === 'stop') {
+    vndWeb.busy = 'record'; vndRender();
+    return vndPost('net-record', { on: what === 'record', hosts: what === 'record' ? [host] : [] }).then(function (a) {
+      vndWeb.busy = ''; if (!a.ok && a.error) toast(a.error);
+      vndNet.st = a; vndNet.key = a.state; vndAutoShow(); vndRender();
+      if (what === 'stop') setTimeout(vndWebSeen, 6000);          // saved and decoded by then
+    }, fail);
+  }
+  if (what === 'relay') return vndPost('relay-start', { kind: 'hweb', target: host }).then(function (r) {
+    if (!r.ok) return toast('Relay: ' + r.error);
+    vnd.det.relays = r.relays || []; vndRender(); vndPoll(); toast('Relay running: Open through relay');
+  }, fail);
+  if (what === 'relaystop') return vndPost('relay-stop', { kind: 'hweb' }).then(function (r) { vnd.det.relays = r.relays || []; vndRender(); vndWebSeen(); }, fail);
+  if (what === 'files') {
+    vndWeb.busy = 'files'; vndRender();
+    return DRV.post('lct', '/api/hw/hweb/pages', { host: host }).then(function (r) {
+      vndWeb.busy = ''; toast(r.ok ? 'Saved ' + r.files + ' files (' + vndKb(r.bytes) + ')' : 'Couldn’t save them: ' + r.error); return vndWebSeen();
+    }, fail);
+  }
 }
 function vndBindDlg(d) {
   d.addEventListener('click', function (e) {
@@ -320,14 +386,16 @@ function vndBindDlg(d) {
     if (id === 'vndUsbStop') return vndUsb(false);
     if (id === 'vndRelayGo') return vndRelay(true);
     if (id === 'vndRelayStop') return vndRelay(false);
+    var w = t.closest && t.closest('[data-vweb]'); if (w) return vndWebGo(w.dataset.vweb);
     if (t.dataset.vopen) { log('vendor_open_recording', { name: t.dataset.vopen }); vndClose(); setTab('diag'); return dgOpen(t.dataset.vopen); }
   });
-  d.addEventListener('toggle', function (e) { if (e.target.dataset && e.target.dataset.vsec) vnd.open[e.target.dataset.vsec] = e.target.open; }, true);
+  d.addEventListener('toggle', function (e) { if (e.target.dataset && e.target.dataset.vsec) vnd.open[e.target.dataset.vsec] = e.target.open; else if (e.target.dataset && e.target.dataset.varea) vndWeb.area[e.target.dataset.varea] = e.target.open; }, true);
   d.addEventListener('change', function (e) {
     var t = e.target;
     if (t.id === 'vndFile') { vndImport(t.files[0]); t.value = ''; }
     else if (t.id === 'vndKind') { vnd.kind = t.value; vndRender(); }
     else if (t.id === 'vndIface') vnd.iface = t.value;
+    else if (t.id === 'vndWebSel') { vndWeb.host = t.value; vndRender(); }
   });
   d.addEventListener('input', function (e) {
     if (e.target.id === 'vndHostIp') { vnd.ip = e.target.value.trim(); var f = $('vndFilter'); if (f) f.textContent = vnd.ip ? 'host ' + vnd.ip : 'host <processor IP>'; }

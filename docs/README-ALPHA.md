@@ -17,10 +17,10 @@ This is an early alpha: it will have bugs. When something goes wrong, one report
   **both Private and Public**, then Allow.
 - **Recording NovaStar's own apps:** while NovaLCT, VMP or Unico is open, Open Nova records what it says to the processors.
   It only listens (Windows' own packet recorder; Windows 10 version 2004 or newer) and never gets in the way. Windows asks
-  once per start: **Allow recording**. Not tried yet with a real NovaLCT and processor. The Mac way (it asks for your
+  once per start: **Allow recording**. Tried on Windows with NovaLCT and an H2; VMP and Unico not yet. The Mac way (it asks for your
   password once) is untested. USB recording works on Windows only. The relay under Advanced is an experimental expert
   option. Recordings and Wireshark captures go into the report as they are (they may hold a login the NovaStar app sent).
-  NovaStar apps' logs go in only when you tick them.
+  NovaStar apps' own logs go in too (passwords and keys hidden).
 - **A controller on a COM port:** close NovaLCT first. It holds the port, and Open Nova tells you which one.
 - **Writing is off until you type the unlock code** (Settings ▸ Alpha ▸ Allow sending). Greyed buttons are locked, not
   broken. The unlock is per browser.
@@ -83,6 +83,19 @@ actions, calibration and receiving-card files. These are greyed out (or say why 
 To switch writing on: **Settings ▸ Alpha ▸ Allow sending…** and type the unlock code — ask the person who gave you this
 build for it. It stays on in that browser until **Settings ▸ Alpha ▸ Lock again** (or a new version). The code is a
 speed bump against sending by accident, not a password. Every unlock and lock is noted in the log (never the code).
+
+**Colours are copied before they change.** Before the first colour change to a screen, and before every LUT, Open Nova keeps a
+copy of what the panels had (brightness, colour temperature, gamma, gamut, low latency). **Screen Settings ▸ Saved colours ▸
+Put back…** restores one, on a screen or on one panel type. Copies are in your project and, for NovaLCT processors, in
+`diagnostics/<date>/colors/`. NovaLCT open too? It saves whatever is on the cards when it closes, so put the old colours back
+before you close it; after that a power cycle doesn't undo them (Put back… and Save still do).
+
+**Layouts and port backup too.** Every Send first copies what the processor holds. **Device ▸ Hardware ▸ Put back…** sends an older one
+again (it asks first). If the processor can't be read, the Send asks before going on. Copies are in your project and in
+`diagnostics/<date>/layouts/`.
+
+**Receiving-card files** can't be read back from the cards. The send dialog says whether the file they run now is in your library; every
+file you send is added to it. An NCP is stored in the cards as it is sent, so a power cycle doesn't undo it.
 
 ## 4. What is recorded
 Open Nova records the conversation between itself and your processors — every byte of every frame, web call, discovery

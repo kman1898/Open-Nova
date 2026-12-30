@@ -241,11 +241,12 @@
 :root[data-look="pro"] .hm-h { align-self: stretch; }
 :root[data-look="pro"] .hm-svg { width: auto; max-width: 100%; height: calc(clamp(220px, 36vh, 460px) / var(--uiz, 1)); max-height: none; }
 :root[data-look="pro"] .hm-cab > rect:first-of-type { stroke: #000; }
-:root[data-look="pro"] .hm-cab > rect:first-of-type[fill="#2fae6a"] { fill: #173323; }
-:root[data-look="pro"] .hm-cab > rect:first-of-type[fill="#e0a84a"] { fill: #3d2e11; }
-:root[data-look="pro"] .hm-cab > rect:first-of-type[fill="#e05252"] { fill: #5c1d20; }
-:root[data-look="pro"] .hm-cab > rect:first-of-type[fill="#d4a017"] { fill: #5a4318; }
-:root[data-look="pro"] .hm-cab > rect:first-of-type[fill="#e07a3a"] { fill: #5c2d17; }
+/* status fills bright enough to read at a glance from across a room (user, 2026-12-30: the dark ones made a live wall look dead) */
+:root[data-look="pro"] .hm-cab > rect:first-of-type[fill="#2fae6a"] { fill: #1f8a4f; }
+:root[data-look="pro"] .hm-cab > rect:first-of-type[fill="#e0a84a"] { fill: #c48a26; }
+:root[data-look="pro"] .hm-cab > rect:first-of-type[fill="#e05252"] { fill: #c2363c; }
+:root[data-look="pro"] .hm-cab > rect:first-of-type[fill="#d4a017"] { fill: #b38f1a; }
+:root[data-look="pro"] .hm-cab > rect:first-of-type[fill="#e07a3a"] { fill: #c0622a; }
 :root[data-look="pro"] .hm-cab > rect:first-of-type[fill="#3a4252"], :root[data-look="pro"] .hm-cab > rect:first-of-type[fill="#4a5262"] { fill: #1d2025; }
 :root[data-look="pro"] .hm-cab:hover > rect:first-of-type { stroke: var(--acc-hi); }
 :root[data-look="pro"] .hm-cab text { font-family: var(--f-mono); font-weight: 400; }
@@ -434,11 +435,11 @@
 
 /* ===================================================================================================== light theme: the maps' status tints on a pale grid */
 :root[data-look="pro"][data-theme="light"] .hm-cab > rect:first-of-type, :root[data-look="pro"][data-theme="light"] .co-map rect { stroke: #8a94a3; }
-:root[data-look="pro"][data-theme="light"] .hm-cab > rect:first-of-type[fill="#2fae6a"], :root[data-look="pro"][data-theme="light"] .co-map rect[fill="#2fae6a"] { fill: #d5efdf; }
-:root[data-look="pro"][data-theme="light"] .hm-cab > rect:first-of-type[fill="#e0a84a"], :root[data-look="pro"][data-theme="light"] .co-map rect[fill="#e0a84a"] { fill: #fbe5bb; }
-:root[data-look="pro"][data-theme="light"] .hm-cab > rect:first-of-type[fill="#e05252"] { fill: #f8c6c8; }
-:root[data-look="pro"][data-theme="light"] .hm-cab > rect:first-of-type[fill="#d4a017"] { fill: #f6dc9c; }
-:root[data-look="pro"][data-theme="light"] .hm-cab > rect:first-of-type[fill="#e07a3a"] { fill: #f7cfb4; }
+:root[data-look="pro"][data-theme="light"] .hm-cab > rect:first-of-type[fill="#2fae6a"], :root[data-look="pro"][data-theme="light"] .co-map rect[fill="#2fae6a"] { fill: #86d6a6; }
+:root[data-look="pro"][data-theme="light"] .hm-cab > rect:first-of-type[fill="#e0a84a"], :root[data-look="pro"][data-theme="light"] .co-map rect[fill="#e0a84a"] { fill: #f3c771; }
+:root[data-look="pro"][data-theme="light"] .hm-cab > rect:first-of-type[fill="#e05252"] { fill: #ef8d91; }
+:root[data-look="pro"][data-theme="light"] .hm-cab > rect:first-of-type[fill="#d4a017"] { fill: #ebd06c; }
+:root[data-look="pro"][data-theme="light"] .hm-cab > rect:first-of-type[fill="#e07a3a"] { fill: #f0aa7c; }
 :root[data-look="pro"][data-theme="light"] .hm-cab > rect:first-of-type:is([fill="#3a4252"], [fill="#4a5262"]), :root[data-look="pro"][data-theme="light"] .co-map rect[fill="transparent"] { fill: #eef1f4; }
 :root[data-look="pro"][data-theme="light"] .co-map rect[fill="#8a8f98"] { fill: #dfe3e8; }
 :root[data-look="pro"][data-theme="light"] .co-map rect[fill="#8e6cf0"] { fill: #e3dafc; }
@@ -459,3 +460,10 @@
 :root[data-look="pro"] .dv-key i.sel { height: 8px; background: none; box-shadow: 0 0 0 2px var(--acc); }
 :root[data-look="pro"] .dv-ptbl th { background: var(--lk-th-bg); }
 @media (max-width: 900px) { :root[data-look="pro"] .hm-svg { height: auto; } }
+:root[data-look] .hm-cab.pick > rect:first-of-type { stroke: var(--ink, #fff); stroke-width: 3px; vector-effect: non-scaling-stroke; }   /* the picked cabinet (hltMapPick), over the look's own outlines */
+:root[data-look="pro"] .hm-card > .hm-body { flex: 1 0 calc(100% - 24px); }
+:root[data-look="pro"] .hm-body > .hm-screens { flex: 1 1 480px; }
+:root[data-look="pro"] .hm-body { gap: 10px; }
+:root[data-look="pro"] .hm-side { margin-top: 0; background: var(--well, var(--raise)); border-color: var(--edge, var(--line)); border-radius: var(--r-tile, 10px); }
+:root[data-look="pro"] .pre-bar { height: 6px; border-radius: var(--r-xs); background: var(--well, rgba(0,0,0,.35)); box-shadow: inset 0 1px 2px rgba(0,0,0,.45); }
+:root[data-look="pro"] .pre-bar > i { border-radius: var(--r-xs); background: linear-gradient(90deg, #3c5f98, var(--acc-hi)); }

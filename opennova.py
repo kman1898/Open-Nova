@@ -213,7 +213,8 @@ def main(argv):
     sys.stdout.flush()
     # the children: Windows: Ctrl+C reaches us, not them first; their output comes through us (window + console log)
     flags = {'creationflags': 0x00000200} if sys.platform == 'win32' else {}
-    env = dict(os.environ, PYTHONUNBUFFERED='1', PYTHONIOENCODING='utf-8')
+    # OPENNOVA_PARENT: they end by themselves when this process is gone, however it went (tools/netif.py watch_parent)
+    env = dict(os.environ, PYTHONUNBUFFERED='1', PYTHONIOENCODING='utf-8', OPENNOVA_PARENT=str(os.getpid()))
     try:
         try:
             port0, hport0 = port, hport
@@ -248,7 +249,9 @@ def main(argv):
             if not wait('http://127.0.0.1:%d/index.html' % port, 'Open Nova', 60, kids[-1]):
                 time.sleep(0.3)
                 print('The app server didn\'t start (see the messages above).'); return 1
-        print('\nOpen Nova is running: %s\nLeave this window open while you work; close it (or press Ctrl+C) to stop.\n' % url); sys.stdout.flush()
+        if kids: print('\nOpen Nova is running: %s\nLeave this window open while you work; close it (or press Ctrl+C) to stop.\n' % url)
+        else: print('\nOpen Nova is already running: %s\nIts own window keeps it running: leave that one open. This window isn\'t needed.\n' % url)
+        sys.stdout.flush()
         if not opts.get('--no-browser'): webbrowser.open(url)
         if not kids:
             return 0

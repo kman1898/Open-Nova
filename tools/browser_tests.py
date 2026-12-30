@@ -158,6 +158,11 @@ def main(argv):
     nf = sum(1 for r in results if r['status'] == 'fail')
     print('\n%d page(s) passed, %d failed (%.0f s)%s' % (len(results) - nf, nf, time.time() - t_all,
                                                      '; not run here (manual tools): ' + ', '.join(sorted(MANUAL)) if not pages else ''))
+    if not pages and (not shard or shard[0] == 1):   # the colours end to end: page + helper + a stand-in processor (tools/color_e2e.py)
+        r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(NOVA, 'tools', 'color_e2e.py')], capture_output=True, encoding='utf-8', errors='replace', timeout=300)
+        nf += r.returncode != 0
+        print('%s  color_e2e.py  %d checks' % ('FAIL' if r.returncode else 'PASS', r.stdout.count('PASS ')))
+        if r.returncode: print((r.stdout + r.stderr)[-3000:])
     if outdir:
         with open(os.path.join(outdir, 'results.json'), 'w', encoding='utf-8') as f: json.dump(results, f, indent=1)
     return 1 if nf or not results else 0

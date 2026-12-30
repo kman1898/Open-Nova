@@ -179,7 +179,13 @@ function bindShell() {
     var dlg = Array.prototype.filter.call(document.querySelectorAll('.logdlg'), function (x) { return !x.hidden && x.id !== 'logDlg'; })[0];
     if (!dlg) return;
     e.stopPropagation();
-    if (e.key === 'Escape' && !(dlg.id === 'rcvDlg' && typeof rg !== 'undefined' && rg.busy === 'send')) { e.preventDefault(); dlg.hidden = true; }
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    if (dlg.id === 'rcvDlg' && typeof rg !== 'undefined' && rg.busy === 'send') return;
+    // its own × does the closing (a running service, the first-run intro and a typed password have their rules there)
+    var x = dlg.querySelector('.loghead button[id$="Close"]');
+    if (x) { if (!x.hidden) x.click(); if (dlg.id === 'svcDlg' || dlg.id === 'alDlg') return; }
+    if (!dlg.hidden) dlg.hidden = true;
   }, true);
   window.addEventListener('keydown', function (e) {
     var a = document.activeElement, typing = a && /INPUT|SELECT|TEXTAREA/.test(a.tagName);

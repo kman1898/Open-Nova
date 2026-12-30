@@ -115,8 +115,8 @@ function backupTreeBadge(kind, x) {
   if (b.mode === 'card') {
     var c = b.cards.find(function (k) { return k.bs === x || k.ms === x; });
     if (!c) return '';
-    return c.bs === x ? '<span class="tn-bk" title="Backup for ' + cardName(c.ms, true) + '">B</span>'
-      : '<span class="tn-bk pri" title="Backed up by ' + cardName(c.bs, true) + '">P</span>';
+    return c.bs === x ? '<span class="tn-bk" title="Backup for ' + esc(cardName(c.ms, true)) + '">B</span>'
+      : '<span class="tn-bk pri" title="Backed up by ' + esc(cardName(c.bs, true)) + '">P</span>';
   }
   if (b.mode === 'port') {
     var bak = b.pairs.filter(function (q) { return q.bs === x; }), pri = b.pairs.filter(function (q) { return q.ms === x; });
@@ -503,7 +503,7 @@ function bkDiagram(A, B, b, use) {
   if (!n) return '';
   var groups = Math.ceil(n / per), W = per * step - 3, H = groups * grpH - 10;
   function pos(row, p) { return { x: (p % per) * step, y: Math.floor(p / per) * grpH + (row ? bh + gap : 0) }; }
-  var s = '<svg class="bk-svg" viewBox="-2 -2 ' + (W + 4) + ' ' + (H + 4) + '" role="img" aria-label="Port pairs, ' + cardName(A, true) + ' over ' + cardName(B, true) + '">';
+  var s = '<svg class="bk-svg" viewBox="-2 -2 ' + (W + 4) + ' ' + (H + 4) + '" role="img" aria-label="Port pairs, ' + esc(cardName(A, true)) + ' over ' + esc(cardName(B, true)) + '">';
   b.pairs.forEach(function (q) {
     if (q.ms !== A || q.bs !== B) return;
     var a = pos(0, q.mp), c = pos(1, q.bp);

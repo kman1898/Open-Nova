@@ -16,6 +16,10 @@ Every function returns its result and never raises: what couldn't be read is sai
     udp_owners(ports)    -> {port: [{pid, name, local}], 'note': str, 'error': str}: which programs hold those UDP ports
     firewall(exe)        -> {system, ...}: the active profile / state and the rules that name this Python (Windows), the
                             application firewall's settings (macOS), what can be said without root (Linux)
+    fw_check(exe)        -> {state ok | blocked | notAllowed | unknown, line, fix, ...}: whether this Python may hear the
+                            search's replies (Windows: the registry's rules for this python.exe on the networks' profiles,
+                            incl. the BLOCK rules a closed "allow Python?" question leaves; macOS: socketfilterfw)
+    downloaded_marks()   -> [{file, mark}]: Open Nova's files marked as downloaded (Zone.Identifier / com.apple.quarantine)
     report() / report_md()   all of the above for the problem report (json / Markdown lines like netif.report_md)
 
 The parsers take the commands' text (tests feed them captured output): parse_netstat, parse_tasklist, parse_lsof,
@@ -550,12 +554,287 @@ def firewall(exe=None):
         return {'system': sys.platform, 'exe': exe, 'errors': [_err(e)]}
 
 
+
+# ------------------------------------------------------------------ the firewall, checked (read-only; the helper watches it)
+# Windows keeps its firewall rules in the registry (readable without admin; one "v2.x|Action=Block|Dir=In|..." string each).
+# Closing or cancelling Windows' "allow Python?" question - or a screenshot that closes it - adds BLOCK rules for that one
+# python.exe: the search then hears no replies. A block rule wins over an allow rule.
+FW_KEY = r'SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy'
+FW_POLICY = r'SOFTWARE\Policies\Microsoft\WindowsFirewall'
+FW_PROFILES = (('Domain', 'DomainProfile', 'DomainProfile'), ('Private', 'StandardProfile', 'PrivateProfile'), ('Public', 'PublicProfile', 'PublicProfile'))
+FW_FIX = ('Fix (needs an administrator): Control Panel ▸ Windows Defender Firewall ▸ Allow an app through Windows Defender '
+          'Firewall ▸ Change settings ▸ python.exe (Details… shows the path: %s) ▸ tick Private and Public ▸ OK.')
+MAC_FIX = ('Fix: System Settings ▸ Network ▸ Firewall ▸ Options ▸ set Python (%s) to Allow incoming connections '
+           '(and turn off Block all incoming connections).')
+
+
+def parse_fw_rule(s):
+    """A registry firewall rule string -> {action, active, dir, protocol, profiles [], app, name}."""
+    r = {'action': '', 'active': True, 'dir': '', 'protocol': '', 'profiles': [], 'app': '', 'name': ''}
+    for part in str(s).split('|')[1:]:
+        k, _, v = part.partition('=')
+        if k == 'Action': r['action'] = v
+        elif k == 'Active': r['active'] = v.upper() != 'FALSE'
+        elif k == 'Dir': r['dir'] = v
+        elif k == 'Protocol': r['protocol'] = v
+        elif k == 'Profile': r['profiles'].append(v)
+        elif k == 'App': r['app'] = v
+        elif k == 'Name': r['name'] = v
+    return r
+
+
+def _same_exe(app, exe):
+    if not app or not exe: return False
+    a = os.path.normcase(os.path.expandvars(app)).replace('/', '\\')
+    want = {os.path.normcase(exe).replace('/', '\\')}
+    try: want.add(os.path.normcase(os.path.realpath(exe)).replace('/', '\\'))
+    except (OSError, ValueError): pass
+    return a.lower() in {w.lower() for w in want}
+
+
+def win_fw_read(reg=None):
+    """-> {rules: [str], local: {Profile: {value: int}}, policy: {...} (Group Policy), mdm: {...} (Intune / MDM: Windows 11's
+    "This setting is managed by your organization"), errors}. reg: a stand-in {rules, local, policy, mdm}."""
+    if reg is not None: return dict({'rules': [], 'local': {}, 'policy': {}, 'mdm': {}, 'errors': []}, **reg)
+    out = {'rules': [], 'local': {}, 'policy': {}, 'mdm': {}, 'errors': []}
+    try:
+        import winreg
+    except ImportError as e:
+        out['errors'].append(_err(e)); return out
+    def values(path):
+        try: k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path)
+        except OSError: return None
+        d, i = {}, 0
+        try:
+            while True:
+                n, v, _ = winreg.EnumValue(k, i); d[n] = v; i += 1
+        except OSError: pass
+        return d
+    for base in (FW_KEY + r'\FirewallRules', FW_POLICY + r'\FirewallRules', FW_KEY + r'\Mdm\FirewallRules'):
+        v = values(base)
+        if v is None and base == FW_KEY + r'\FirewallRules': out['errors'].append('firewall rules not readable')   # the other two are only there with a policy
+        out['rules'] += [x for x in (v or {}).values() if isinstance(x, str)]
+    for name, local, pol in FW_PROFILES:
+        out['local'][name] = values(FW_KEY + '\\' + local) or {}
+        out['policy'][name] = values(FW_POLICY + '\\' + pol) or {}
+        out['mdm'][name] = values(FW_KEY + '\\Mdm\\' + pol) or {}
+    return out
+
+
+def win_categories():
+    """The connected networks' categories -> ({'Public', 'Private', 'Domain'}, problem)."""
+    t, e = _run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
+                 "(Get-NetConnectionProfile | ForEach-Object { [string]$_.NetworkCategory }) -join ','"], 20)
+    cats = set()
+    for c in t.strip().split(','):
+        c = c.strip()
+        if c: cats.add('Domain' if c.startswith('Domain') else c)
+    return cats & {'Public', 'Private', 'Domain'}, e
+
+
+def fw_check_windows(exe, reg=None, categories=None):
+    """Whether Windows Firewall lets this Python hear the search's replies on the networks it is on.
+    -> {state: ok | blocked | notAllowed | unknown, line, fix, profiles [checked], blocked {Profile: [protocols]},
+        allowed {Profile: [protocols]}, policy [what an administrator's policy says], errors}"""
+    d = win_fw_read(reg)
+    errs = list(d['errors'])
+    if categories is None:
+        categories, e = win_categories()
+        if e: errs.append(e)
+    profs = [n for n, _, _ in FW_PROFILES if n in categories] or [n for n, _, _ in FW_PROFILES]   # unknown: every profile
+    mine = [r for r in (parse_fw_rule(x) for x in d['rules']) if r['active'] and r['dir'] == 'In' and _same_exe(r['app'], exe)]
+    blocked, allowed, policy, checked = {}, {}, [], []
+    managed = {}
+    for p in profs:
+        loc = d['local'].get(p) or {}
+        pol = dict(d['policy'].get(p) or {}, **(d.get('mdm') or {}).get(p, {}))   # MDM over Group Policy (both: the organization)
+        if pol: managed[p] = {k: v for k, v in pol.items() if isinstance(v, (int, str))}
+        on = pol.get('EnableFirewall', loc.get('EnableFirewall', 1))
+        if not on: continue
+        checked.append(p)
+        if pol.get('DoNotAllowExceptions') or loc.get('DoNotAllowExceptions'):
+            blocked[p] = ['all incoming connections blocked']; policy.append('%s: block all incoming connections' % p); continue
+        if pol.get('AllowLocalPolicyMerge') == 0: policy.append('%s: only an administrator\'s policy rules count' % p)
+        if pol.get('AuthAppsAllowUserPrefMerge') == 0: policy.append('%s: no program may be allowed on this computer' % p)
+        if pol.get('DisableNotifications') or pol.get('DisableInboundNotifications') or loc.get('DisableNotifications'):
+            policy.append('%s: Windows doesn\'t ask (notifications off)' % p)
+        here = [r for r in mine if not r['profiles'] or p in r['profiles'] or 'All' in r['profiles']]
+        b = sorted({{'6': 'TCP', '17': 'UDP'}.get(r['protocol'], r['protocol'] or 'any') for r in here if r['action'] == 'Block'})
+        a = sorted({{'6': 'TCP', '17': 'UDP'}.get(r['protocol'], r['protocol'] or 'any') for r in here if r['action'] == 'Allow'})
+        if pol.get('DefaultInboundAction', loc.get('DefaultInboundAction', 1)) == 0: a = sorted(set(a) | {'any'})   # 0 = lets in what no rule blocks
+        if b: blocked[p] = b
+        if a: allowed[p] = a
+    nets = ' and '.join(checked)
+    fix = FW_FIX % exe
+    deaf = {p: v for p, v in blocked.items() if set(v) != {'TCP'}}   # the search's replies are UDP: a TCP block doesn't keep them out
+    tcp = [p for p in blocked if p not in deaf]
+    if not checked:
+        state, line = 'ok', 'Windows Firewall is off on the networks this computer is on'
+    elif deaf:
+        why = 'an administrator\'s policy blocks all incoming connections' if any('all incoming' in x for v in deaf.values() for x in v) \
+            else 'your organization manages this firewall, so "Allow" can\'t be chosen here' if managed \
+            else 'Windows adds these while it asks "allow Python?"; Allow wasn\'t chosen'
+        state, line = 'blocked', 'Windows Firewall blocks Open Nova\'s Python on %s networks (%s), so the processor search hears no replies' % (
+            ' and '.join(sorted(deaf)), why)
+    elif all(p in allowed and ({'UDP', 'any'} & set(allowed[p])) for p in checked):
+        state, line = 'ok', 'Windows Firewall allows Open Nova\'s Python on %s networks' % nets
+    else:
+        miss = [p for p in checked if not (p in allowed and {'UDP', 'any'} & set(allowed[p]))]
+        state, line = 'notAllowed', 'Windows Firewall hasn\'t allowed Open Nova\'s Python on %s networks yet, so the processor search may hear no replies' % ' and '.join(miss)
+    if tcp and not deaf:
+        line += '; it blocks incoming TCP on %s networks, so other devices may not open the app' % ' and '.join(sorted(tcp))
+    if managed and state != 'ok':
+        fix = ('This computer\'s firewall is managed by your organization (Allow is greyed out): ask whoever manages it to '
+               'allow %s, incoming UDP and TCP. Meanwhile Add processor ▸ Add by address… still reaches a processor.' % exe)
+    return {'state': state, 'line': line, 'fix': '' if state == 'ok' else fix, 'profiles': checked, 'networks': sorted(categories),
+            'blocked': blocked, 'allowed': allowed, 'policy': policy, 'managed': managed, 'rules': len(mine), 'errors': errs}
+
+
+FW_CAUSE_PS = (
+    "$o = @{}; "
+    "$o.profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore | Select-Object Name, @{n='Enabled';e={[string]$_.Enabled}}, "
+    "@{n='AllowInboundRules';e={[string]$_.AllowInboundRules}}, @{n='AllowLocalFirewallRules';e={[string]$_.AllowLocalFirewallRules}}, "
+    "@{n='AllowUserApps';e={[string]$_.AllowUserApps}}, @{n='NotifyOnListen';e={[string]$_.NotifyOnListen}}); "
+    "$o.dsreg = @(dsregcmd /status 2>$null | Select-String '^\\s*(AzureAdJoined|EnterpriseJoined|DomainJoined|WorkplaceJoined|TenantName|WorkplaceTenantName|MdmUrl|WorkplaceMdmUrl)\\s*:' | ForEach-Object { $_.Line.Trim() }); "
+    "$o.products = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction SilentlyContinue | ForEach-Object { $_.displayName }); "
+    "$o | ConvertTo-Json -Depth 3 -Compress")
+
+
+def win_fw_facts(run=None):
+    """Where a firewall block comes from (read-only, no admin, about 1 s): the profiles in force (Get-NetFirewallProfile
+    ActiveStore: AllowInboundRules False = "Block all incoming connections" on; AllowUserApps / AllowLocalFirewallRules False
+    = a policy forbids allowing programs here), a work / school / domain join (dsregcmd) and security software that has
+    taken over the firewall (SecurityCenter2). -> {profiles: {Name: {...}}, dsreg: {key: value}, products: [], errors}"""
+    t, e = (run or _run)(['powershell', '-NoProfile', '-NonInteractive', '-Command', FW_CAUSE_PS], 30)
+    out = {'profiles': {}, 'dsreg': {}, 'products': [], 'errors': [e] if e else []}
+    try: j = json.loads(t) if t.strip() else {}
+    except ValueError as x:
+        out['errors'].append('firewall facts: %s' % _err(x)); return out
+    for p in (j.get('profiles') or []):
+        if isinstance(p, dict) and p.get('Name'): out['profiles'][p['Name']] = {k: v for k, v in p.items() if k != 'Name'}
+    for line in (j.get('dsreg') or []):
+        k, _, v = str(line).partition(':'); out['dsreg'][k.strip()] = v.strip()
+    out['products'] = [str(x) for x in (j.get('products') or []) if x]
+    return out
+
+
+def fw_causes(check, facts):
+    """The likely causes of a block, each {why, fix}, from win_fw_facts for the profiles the check looked at."""
+    profs = check.get('profiles') or list((facts.get('profiles') or {}).keys())
+    P = facts.get('profiles') or {}
+    out = []
+    shut = [p for p in profs if str((P.get(p) or {}).get('AllowInboundRules')).lower() == 'false']
+    if shut:
+        out.append({'why': '"Block all incoming connections" is on for %s networks' % ' and '.join(shut),
+                    'fix': 'Windows Security ▸ Firewall & network protection ▸ %s network ▸ untick "Blocks all incoming connections"' % shut[0]})
+    nolocal = [p for p in profs if str((P.get(p) or {}).get('AllowUserApps')).lower() == 'false'
+               or str((P.get(p) or {}).get('AllowLocalFirewallRules')).lower() == 'false']
+    if nolocal:
+        out.append({'why': 'a policy forbids allowing programs on this computer on %s networks (AllowUserApps / AllowLocalFirewallRules off)' % ' and '.join(nolocal),
+                    'fix': 'whoever set that policy must allow %s (incoming UDP and TCP), or remove the policy' % check.get('exe', 'Open Nova\'s python.exe')})
+    d = facts.get('dsreg') or {}
+    joined = [k for k in ('AzureAdJoined', 'EnterpriseJoined', 'DomainJoined') if d.get(k, '').upper() == 'YES']
+    # a work account added in Windows (for mail or Office: WorkplaceJoined) manages nothing by itself: a cause only when
+    # some policy is in force here too
+    work = d.get('WorkplaceJoined', '').upper() == 'YES'
+    if work and (check.get('managed') or nolocal): joined.append('WorkplaceJoined')
+    if joined or d.get('MdmUrl'):
+        who = d.get('TenantName') or d.get('WorkplaceTenantName') or ''
+        out.append({'why': 'this PC is managed through a work / school account%s (%s)' % (' of ' + who if who else '', ', '.join(joined) or 'MDM'),
+                    'fix': 'Settings ▸ Accounts ▸ Access work or school shows the account; its organization manages the firewall. '
+                           'Disconnecting it hands the firewall back to you (only if you don\'t need it for work)'})
+    if facts.get('products'):
+        out.append({'why': 'security software has taken over the firewall: %s' % ', '.join(facts['products']),
+                    'fix': 'allow Python (%s) in %s\'s own firewall settings' % (check.get('exe', ''), facts['products'][0])})
+    return out
+
+
+def facts_text(f):
+    """win_fw_facts in one line for the log: each profile's switches, the joins, the security software."""
+    if not f: return ''
+    P = f.get('profiles') or {}
+    parts = ['%s %s' % (n, ' '.join('%s=%s' % (k, v) for k, v in sorted(P[n].items()))) for n in sorted(P)]
+    d = f.get('dsreg') or {}
+    if d: parts.append('join: ' + ', '.join('%s=%s' % kv for kv in sorted(d.items())))
+    parts.append('security software: ' + (', '.join(f.get('products') or []) or 'none registered'))
+    return '; '.join(parts)
+
+
+def fw_check_mac(exe, run=None):
+    """macOS's application firewall (socketfilterfw; read-only, no password) for this Python."""
+    run = run or _run
+    fw = '/usr/libexec/ApplicationFirewall/socketfilterfw'
+    g, e1 = run([fw, '--getglobalstate'], 10)
+    ba, _ = run([fw, '--getblockall'], 10)
+    apps, errs = {}, [e for e in (e1,) if e]
+    seen = []
+    for p in (exe, os.path.realpath(exe) if exe else ''):
+        if p and p not in seen: seen.append(p)
+    for p in seen:
+        t, e = run([fw, '--getappblocked', p], 10); apps[p] = (t or e).strip()
+    on = bool(re.search(r'enabled|State = [12]', g, re.I)) and not re.search(r'disabled|State = 0', g, re.I)
+    fix = MAC_FIX % exe
+    if not on:
+        return {'state': 'ok', 'line': 'The macOS firewall is off', 'fix': '', 'apps': apps, 'errors': errs}
+    if re.search(r'enabled|State = 1', ba or '', re.I) and not re.search(r'disabled', ba or '', re.I):
+        return {'state': 'blocked', 'line': 'The macOS firewall blocks all incoming connections, so the processor search hears no replies',
+                'fix': fix, 'apps': apps, 'errors': errs}
+    if any(re.search(r'\bblocked\b', t, re.I) for t in apps.values()):
+        return {'state': 'blocked', 'line': 'The macOS firewall blocks Open Nova\'s Python, so the processor search hears no replies',
+                'fix': fix, 'apps': apps, 'errors': errs}
+    if any(re.search(r'\bpermitted\b|\ballowed\b', t, re.I) for t in apps.values()):
+        return {'state': 'ok', 'line': 'The macOS firewall allows Open Nova\'s Python', 'fix': '', 'apps': apps, 'errors': errs}
+    return {'state': 'notAllowed', 'line': 'The macOS firewall is on and hasn\'t been asked about Open Nova\'s Python yet (it asks on the first search)',
+            'fix': fix, 'apps': apps, 'errors': errs}
+
+
+def fw_check(exe=None):
+    """This computer's firewall for this Python: {system, state, line, fix, ...}; never raises."""
+    exe = exe or sys.executable or ''
+    try:
+        if sys.platform == 'win32':
+            r = fw_check_windows(exe)
+            if r['state'] in ('blocked', 'notAllowed'):   # why: asked only then (about 1 s)
+                f = win_fw_facts(); r['facts'] = f; r['errors'] = r.get('errors', []) + f['errors']
+                r['causes'] = fw_causes(dict(r, exe=exe), f)
+                # the likely causes first, then the usual fix: a cause is a guess, the usual fix is right in most cases
+                r['fix'] = ' · '.join(['Cause: %s. Fix: %s.' % (c['why'], c['fix']) for c in r['causes']] + [r['fix']])
+        elif sys.platform == 'darwin': r = fw_check_mac(exe)
+        else: r = {'state': 'unknown', 'line': 'A Linux firewall (ufw / firewalld) can\'t be read without root: not checked', 'fix': '', 'errors': []}
+    except Exception as e:  # noqa: BLE001
+        r = {'state': 'unknown', 'line': 'The firewall couldn\'t be checked: %s' % _err(e), 'fix': '', 'errors': [_err(e)]}
+    r.update(system=sys.platform, exe=exe)
+    return r
+
+
+def downloaded_marks(paths=None, run=None):
+    """Files marked as downloaded from the internet ("Windows protected your PC" / macOS Gatekeeper ask about these):
+    Windows: the Zone.Identifier stream (ZoneId 3 = internet), macOS: the com.apple.quarantine attribute.
+    -> [{file, mark}] (only the marked ones)."""
+    if paths is None:
+        paths = [os.path.join(NOVA, n) for n in ('Start Open Nova.bat', 'Start Open Nova.command', 'start-open-nova.sh', 'opennova.py')]
+        paths.append(sys.executable)
+    out = []
+    for p in paths:
+        if not p or not os.path.isfile(p): continue
+        try:
+            if sys.platform == 'win32':
+                with open(p + ':Zone.Identifier', encoding='utf-8', errors='replace') as f: t = f.read()
+                z = re.search(r'ZoneId=(\d+)', t)
+                out.append({'file': p, 'mark': 'ZoneId=%s%s' % (z.group(1) if z else '?', ' (internet)' if z and z.group(1) == '3' else '')})
+            elif sys.platform == 'darwin':
+                t, e = (run or _run)(['xattr', '-p', 'com.apple.quarantine', p], 5)
+                if t.strip() and not e: out.append({'file': p, 'mark': 'com.apple.quarantine ' + t.strip().split(';')[0]})
+        except OSError:
+            continue
+    return out
+
 # ------------------------------------------------------------------ the problem report
 def report():
     """Each part on its own: one failing doesn't stop the others. 'seconds' = how long each took."""
     out, took = {}, {}
     for key, fn in (('system', system_info), ('usbLibraries', libusb_tries), ('usbSerial', usb_serial_drivers),
-                    ('udpPorts', udp_owners), ('firewall', firewall)):
+                    ('udpPorts', udp_owners), ('firewall', firewall), ('firewallCheck', fw_check), ('downloaded', downloaded_marks)):
         t0 = time.time()
         try: out[key] = fn()
         except Exception as e:  # noqa: BLE001
@@ -632,6 +911,19 @@ def report_md(r=None):
         for e in f.get('errors') or []: L.append('- (firewall: %s)' % e)
     except Exception as e:  # noqa: BLE001
         L.append('- (firewall: %s)' % _err(e))
+    try:
+        c = r.get('firewallCheck') or {}
+        if c.get('state'):
+            L.append('- Firewall check: **%s** · %s' % (c['state'], c.get('line', '')))
+            if c.get('policy'): L.append('  - Policy: ' + '; '.join(c['policy']))
+            for x in c.get('causes') or []: L.append('  - Cause: %s. Fix: %s.' % (x['why'], x['fix']))
+            if c.get('managed'): L.append('  - Managed by an organization: ' + '; '.join('%s %s' % (k, ', '.join('%s=%s' % kv for kv in sorted(v.items())))
+                                                                                       for k, v in sorted(c['managed'].items())))
+        dm = r.get('downloaded')
+        if isinstance(dm, list):
+            L.append('- Marked as downloaded: %s' % ('; '.join('%s (%s)' % (os.path.basename(x['file']), x['mark']) for x in dm) or 'none'))
+    except Exception as e:  # noqa: BLE001
+        L.append('- (firewall check: %s)' % _err(e))
     return L
 
 

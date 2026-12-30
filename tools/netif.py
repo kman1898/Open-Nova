@@ -682,12 +682,13 @@ def udp_search(port, payload, proto, timeout=2.0, targets=('255.255.255.255', '1
 NOROUTE = {65, 113, 51, 101}        # EHOSTUNREACH / ENETUNREACH (macOS 65 / 51, Linux 113 / 101): macOS refusing Local Network
 _searches = {}                      # proto -> {at, problems, searched, answers}: the last round of each search
 _owners = {'at': 0.0, 'v': None}
+_owners_lock = threading.Lock()
 
 
 def problem(code, text, err=None, iface=''):
     """One thing that went wrong in a search: {code, text, iface, errno}. code: noifaces | bind | send | noroute (macOS
     without Local Network permission, or no route) | listen (a UDP port that can't be listened on) | port (another
-    program here holds a search port)."""
+    program here holds a search port) | firewall (novalink.fw_problems: this computer's firewall keeps the replies out)."""
     n = getattr(err, 'errno', None)
     if code == 'send' and n in NOROUTE: code = 'noroute'
     return {'code': code, 'text': text, 'iface': iface, 'errno': n}
@@ -698,10 +699,16 @@ def note_search(proto, problems, searched=None, answers=0):
     with _lock: _searches[proto] = {'at': time.time(), 'problems': list(problems), 'searched': list(searched or []), 'answers': answers}
 
 
-def port_owners(max_age=30.0):
+def port_owners(max_age=30.0, none_age=120.0):
     """The other programs on this computer that hold a search port (NovaLCT UDP 3800, Unico 5600, VMP's XCenter
-    54622-54624): [{port, pid, name}], cached for max_age s (tools/sysdiag.py; [] when it can't be read)."""
-    if _owners['v'] is not None and time.time() - _owners['at'] < max_age: return _owners['v']
+    54622-54624): [{port, pid, name}] (tools/sysdiag.py; [] when it can't be read), cached for max_age s, or none_age s
+    when nobody held one: the app's background search comes by every few seconds, for each kind of processor, and reading
+    it starts several system programs. One reading at a time."""
+    with _owners_lock: return _port_owners(max_age, none_age)
+
+
+def _port_owners(max_age, none_age):
+    if _owners['v'] is not None and time.time() - _owners['at'] < (max_age if _owners['v'] else none_age): return _owners['v']
     out = []
     try:
         import sysdiag
@@ -714,6 +721,48 @@ def port_owners(max_age=30.0):
         out = []
     _owners.update(at=time.time(), v=out)
     return out
+
+
+def watch_parent(gone=None):
+    """The helper and the app server started by opennova.py end when it is gone, however it went (its window closed, ended
+    in Task Manager, a crash): left running they kept the ports, and the next start took them over with nothing to stop
+    them. OPENNOVA_PARENT = its process id, set by opennova.py only: started on their own nothing is watched. Taken out of
+    the environment so nothing started from here sees it. gone (tests) replaces ending this process."""
+    pid = os.environ.pop('OPENNOVA_PARENT', '')
+    if not pid.isdigit(): return None
+    pid = int(pid)
+
+    def wait_win():
+        import ctypes
+        from ctypes import wintypes as w
+        k = ctypes.WinDLL('kernel32', use_last_error=True)
+        k.OpenProcess.restype, k.OpenProcess.argtypes = w.HANDLE, [w.DWORD, w.BOOL, w.DWORD]
+        k.WaitForSingleObject.restype, k.WaitForSingleObject.argtypes = w.DWORD, [w.HANDLE, w.DWORD]
+        h = k.OpenProcess(0x00100000, False, pid)            # SYNCHRONIZE
+        if not h: return ctypes.get_last_error() == 87       # 87 = no such process: gone already; anything else: can't watch
+        return k.WaitForSingleObject(h, 0xFFFFFFFF) == 0     # 0 = it ended
+
+    def wait_posix():
+        if os.getppid() != pid:                              # not our direct parent, or gone before we looked
+            try: os.kill(pid, 0)
+            except ProcessLookupError: return True
+            except OSError: pass
+            return False
+        while os.getppid() == pid: time.sleep(1)             # an orphan gets another parent
+        return True
+
+    def end():
+        import _thread
+        _thread.interrupt_main()                             # as Ctrl+C: the clean-up at exit runs (the recorders' own programs)
+        time.sleep(5); os._exit(0)                           # something held it up
+
+    def run():
+        if (wait_win if sys.platform == 'win32' else wait_posix)(): (gone or end)()
+    t = threading.Thread(target=run, name='parent watch', daemon=True); t.start()
+    return t
+
+
+SEARCH_EXTRA = []   # callables -> [problem]: what else keeps the replies out (novalink.fw_problems: the firewall)
 
 
 def search_report(owners=False, max_age=60.0):
@@ -730,6 +779,9 @@ def search_report(owners=False, max_age=60.0):
     if owners:
         for o in port_owners():
             probs.append(problem('port', '%s on this computer holds UDP %d' % (o['name'], o['port'])))
+        for f in SEARCH_EXTRA:
+            try: probs = [x for x in f() if x['text'] not in seen] + probs   # first: the likeliest cause
+            except Exception: pass  # noqa: BLE001,S110 - the report is made anyway
     return {'platform': sys.platform, 'problems': probs, 'searched': searched, 'answers': sum(r['answers'] for r in rounds)}
 
 

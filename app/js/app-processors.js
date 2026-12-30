@@ -367,6 +367,7 @@ function lctSplitShared(pj) {
 // tree's folded cards) after the card list changed. See remapProjectSenders.
 function remapSenders(map, oldLen, newLen) {
   var m = remapProjectSenders(P, map, oldLen, newLen);
+  if (typeof rd !== 'undefined' && rd.read) rd.read = {};   // backup pairs read earlier name the old card numbers
   if (ui.mSender != null) ui.mSender = m(ui.mSender);
   if (ui.treeCardClosed) {
     var folded = {};

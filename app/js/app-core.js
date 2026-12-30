@@ -119,14 +119,14 @@ function save() { saveLocal(); schedulePush(); if (typeof liveApplySchedule === 
 function undo() {
   if (!ui.undo.length) return log('undo', { skipped: 'nothing to undo' });
   var before = snapshot();
-  ui.redo.push(before); P = JSON.parse(ui.undo.pop()); ui.lastSnap = snapshot();
+  ui.redo.push(before); P = JSON.parse(ui.undo.pop()); ccKeep(before); ui.lastSnap = snapshot();
   log('undo', { left: ui.undo.length }); logChange(before);
   save(); fixSel(); renderAll();
 }
 function redo() {
   if (!ui.redo.length) return log('redo', { skipped: 'nothing to redo' });
   var before = snapshot();
-  ui.undo.push(before); P = JSON.parse(ui.redo.pop()); ui.lastSnap = snapshot();
+  ui.undo.push(before); P = JSON.parse(ui.redo.pop()); ccKeep(before); ui.lastSnap = snapshot();
   log('redo', { left: ui.redo.length }); logChange(before);
   save(); fixSel(); renderAll();
 }
@@ -149,6 +149,6 @@ function fixSel() {
   if (!P.panels.some(function (p) { return p.id === ui.drawPanelId; })) ui.drawPanelId = P.panels[0] && P.panels[0].id;   // Self-draw panel (Panel library)
   // active sending card / port (undo, redo or a sync pull can remove cards)
   if (ui.mSender == null || ui.mSender >= P.processors.length) ui.mSender = Math.max(0, P.processors.length - 1);
-  if ((ui.mPort || 0) >= (P.processors[ui.mSender] || {}).ports) ui.mPort = 0;
+  if (ui.mPort == null || ui.mPort >= (P.processors[ui.mSender] || {}).ports) ui.mPort = 0;
   if (typeof lctFitCard === 'function') lctFitCard();   // ... and on the shown screen's processor (app-sections.js)
 }

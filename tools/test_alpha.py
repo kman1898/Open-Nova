@@ -232,14 +232,15 @@ ok(fc.get('file', '').startswith(time.strftime('%Y-%m-%d') + '/first-contact/') 
 doc = json.load(open(os.path.join(os.environ['OPENNOVA_DIAG'], fc['file']), encoding='utf-8'))
 ok(doc['data']['info']['senders'] == [0x1234] and any(r['kind'] == 'udp' for r in doc['records']) and any(r['kind'] == 'conn' for r in doc['records']),
    'the snapshot holds the app\'s info read and every record for that address (discovery reply, connection)')
-bug = post('/api/hw/nprj', {'data': '!!not base64!!'})
-errs = [f for f in os.listdir(os.path.join(alpha.day_dir(), 'first-contact')) if 'error-api-hw-nprj' in f]
+bug = post('/api/hw/detect', {})
+errs = [f for f in os.listdir(os.path.join(alpha.day_dir(), 'first-contact')) if 'error-api-hw-detect' in f]
 ok(not bug.get('ok') and errs and wirelog.helper_errors() and wirelog.helper_errors()[-1].get('where'), 'a helper bug: kept with its traceback + a snapshot (%s)' % errs)
 
 # ------------------------------------------------------------------ the problem report
 vend = os.path.join(alpha.day_dir(), 'vendor'); os.makedirs(vend, exist_ok=True)
 with open(os.path.join(vend, 'novalct-session.txt'), 'w', encoding='utf-8') as f: f.write('LCT talked to 192.168.0.11 with {"password":"vendorpw"}\n')
 with open(os.path.join(vend, 'capture.pcap'), 'wb') as f: f.write(b'\xd4\xc3\xb2\xa1' + bytes(range(256)))
+with open(os.path.join(vend, 'relay-192.168.0.11_80.pcap'), 'wb') as f: f.write(b'\xd4\xc3\xb2\xa1')   # a name with the processor's address
 HOME = os.path.expanduser('~')
 proj = json.dumps({'name': 'Gig', 'devices': [{'hw': {'host': '192.168.0.11', 'port': 5200}}], 'note': 'saved in ' + HOME})
 hexip = '192.168.0.11'.encode().hex()
@@ -273,7 +274,7 @@ pc = [v for n, v in T.items() if n.endswith('capture.pcap')][0]
 ok(pc == b'\xd4\xc3\xb2\xa1' + bytes(range(256)), 'a binary session file goes in byte for byte')
 for frag in ['9.9.9-alpha.0', 'build 20261028-test', 'locked (read-only)', 'Sent the layout to the H2', 'UNKNOWN MODELS', '0x1234', '**NO**', 'File "',
              'REFUSED (read-only)', 'REFUSED (read-only, in the app)', '| tst-1 | write |', '## Actions', '| tst-1 | Send to the stand-in |', '[action tst-1]',
-             'unlocked; ', 'Helper errors (last', 'binascii', 'Connection timeline', 'discovery reply from device-A',
+             'unlocked; ', 'Helper errors (last', 'KeyError', 'Connection timeline', 'discovery reply from device-A',
              'A8s Plus', 'web V1.5', '0x7B4A', 'x is undefined', 'timed out', 'Tess Tester', 'Files in this report', '(binary, not scrubbed']:
     if frag not in md: ok(False, 'REPORT.md has "%s"' % frag)
 ok(all(f in md for f in ['UNKNOWN MODELS', 'REFUSED (read-only)', 'File "', 'Tess Tester']), 'REPORT.md: version, what happened, unknown models flagged, writes, errors, tracebacks, timeline, tester')
@@ -282,6 +283,10 @@ leaks = [s for s in ['hunter2', 'abc.def', 'inner-secret', 'sekret123', 'qqq', '
 ok(not leaks, 'passwords, tokens, logins, Authorization headers, ?token= scrubbed everywhere (%s)' % (leaks or 'none'))
 ipl = [s for s in ['192.168.0.11', '192.168.0.12', '172.16.5.4', '10.1.2.3', '192.168.0.20', hexip, HOME, HOME.replace('\\', '\\\\')] if s in alltext]
 ok(not ipl, 'anonymised: no private IP (also not as hex), no home folder (%s)' % (ipl or 'none'))
+ipn = [n for n in names if '192.168.' in n]
+ok(not ipn and any('/vendor/relay-device-' in n for n in names), 'anonymised: no address in the file names either (%s)' % (ipn or 'none'))
+vj = json.loads(T['helper/version.json'])
+ok(vj['version'] == VER['version'] and vj['build'] == VER['build'] and 'unlock' not in vj and 'reportUpload' not in vj and UNLOCK['sha256'] not in alltext, 'helper/version.json: which build, without the unlock hashes')
 dA = md.count('device-A'); pj = T['app/project.json'].decode('utf-8'); vt = [v for n, v in T.items() if n.endswith('novalct-session.txt')][0].decode('utf-8')
 ok(dA >= 2 and 'device-A' in pj and 'device-A' in vt and '"note": "saved in ~"' in pj.replace('"note":"', '"note": "'), 'the same address is the same name in every file (device-A), home folder = ~')
 ok('8765' in md and 'device-' in md.split('App address')[1][:40], 'the app address is anonymised too, port kept')
@@ -468,14 +473,63 @@ NC.new_ok = True; s2 = send(rep2['name'])
 ok(s2.get('state') == 'done' and got.get('new', ('', b''))[1] == open(rep2['path'], 'rb').read() and s2['sent'] == s2['total'],
    'Send report (Nextcloud 29+): PUT to /public.php/dav/files/<token>/<name>, progress to the last byte')
 ok(not post('/api/hw/report/upload', {'name': '../../version.json'}).get('ok'), 'only reports this helper made can be sent')
+zu = zipfile.ZipFile(alpha.build_report(dict(payload, anonymise=False))['path'])
+ok(not [n for n in zu.namelist() if b'TOK3n' in zu.read(n)], 'a report of a build with an upload link: the link is in none of its files'); zu.close()
 write_ver(reportUpload='http://127.0.0.1:%d/cloud/s/WRONG' % ncs.server_address[1]); NC.new_ok = False
 s3 = send(rep['name'])
 ok(s3.get('state') == 'failed' and 'link' in s3.get('error', ''), 'a dead link: "not sent" with why (%s)' % s3.get('error'))
+# a server that doesn't speak HTTP, or anything else unforeseen: "not sent" with why, and it can be sent again (never stuck on "sending")
+bs = socket.socket(); bs.bind(('127.0.0.1', 0)); bs.listen(4)
+
+
+def babble():
+    while True:
+        try: c, _ = bs.accept()
+        except OSError: return
+        try:
+            while c.recv(1 << 20)[-22:-18] != b'PK\x05\x06': pass    # the whole .zip (its end record)
+            c.sendall(b'not http at all\r\n\r\n'); c.close()
+        except OSError: pass
+
+
+threading.Thread(target=babble, daemon=True).start()
+write_ver(reportUpload='http://127.0.0.1:%d/s/BAD5tok' % bs.getsockname()[1])
+s4 = send(rep['name'])
+ok(s4.get('state') == 'failed' and s4.get('error'), 'a server that doesn\'t speak HTTP: "not sent" with why (%s)' % s4.get('error'))
+_real_put = alpha._put
+def _boom(tg, *a, **k): raise RuntimeError('no luck at /s/' + tg['token'])
+alpha._put = _boom; s5 = send(rep['name']); alpha._put = _real_put
+ok(s5.get('state') == 'failed' and 'RuntimeError' in s5['error'] and 'BAD5tok' not in s5['error'], 'any other failure too, and the link\'s token is not in the message (%s)' % s5.get('error'))
+bs.close()
 ncs.shutdown(); write_ver()
 
 # ------------------------------------------------------------------ scrub / anonymise units
 sc = alpha.scrub('{"Password": "a", "accessToken":"b", "user":"kept"} cookie: s=1 &password=zz')
 ok('"a"' not in sc and '"b"' not in sc and 'kept' in sc and 's=1' not in sc and 'zz' not in sc, 'scrub: %s' % sc)
+def nested(o, n):   # JSON inside JSON strings, n deep
+    t = json.dumps(o)
+    for _ in range(n): t = json.dumps({'t': t})
+    return t
+
+
+def unnested(t, n):
+    o = json.loads(t)
+    for _ in range(n): o = json.loads(o['t'])
+    return o
+
+
+bad = []
+for key in ('password', 'sessionToken', 'csrf-token', 'clientSecret', 'pass'):
+    for val in ('plain', 'ab"cd', 'ends in \\', 'a\\"b', 'two\nlines', 1234567, -5.5):
+        for n in range(4):
+            got_ = alpha.scrub(nested({'user': 'u', key: val, 'keep': 'K"eep', 'tokens': 3}, n))
+            try: fine = unnested(got_, n) == {'user': 'u', key: '<hidden>', 'keep': 'K"eep', 'tokens': 3}
+            except ValueError: fine = False
+            if not fine: bad.append((key, val, n, got_))
+ok(not bad, 'scrub: quotes and backslashes in the value, numbers, any "…token" / "…secret", up to JSON 3 deep: hidden, the rest and the JSON whole (%s)' % (bad[:2] or 'all'))
+sc = alpha.scrub('{"password":"cut sho') + alpha.scrub(repr({'token': "it's", 'password': 4711, 'x': 'kept'})) + alpha.scrub('GET /a?sessionToken=qq7&x=1')
+ok('cut sho' not in sc and "it's" not in sc and '4711' not in sc and 'qq7' not in sc and "'kept'" in sc and 'x=1' in sc, 'scrub: a value cut short, a Python dict as text, ?…token= (%s)' % sc)
+t0 = time.time(); alpha.scrub('"token":"' + '\\' * 200000); alpha.scrub('\\' * 200000 + '"'); ok(time.time() - t0 < 10, 'scrub: long runs of backslashes don\'t hold it up (%.1f s)' % (time.time() - t0))
 an = alpha.Anon(['8.8.8.8 127.0.0.1 192.168.0.255 100.64.1.2 1192.168.0.1 10.0.0.1.5 172.32.0.1'])
 out = an.text('8.8.8.8 127.0.0.1 192.168.0.255 100.64.1.2 1192.168.0.1 172.32.0.1')
 ok(out == '8.8.8.8 127.0.0.1 device-A device-B 1192.168.0.1 172.32.0.1', 'anonymise only private addresses, whole ones: %s' % out)
@@ -494,6 +548,22 @@ os.utime(oldcap, (time.time() - (alpha.REPORT_DAYS + 3) * 86400,) * 2)   # older
 write_ver(keepMB=0); rm2 = alpha.prune()
 ok(os.path.exists(cur) and rm2 and not os.path.exists(oldcap) and os.path.exists(newcap),
    'over keepMB: the oldest go — never the file being recorded, never anything a report covers (the last %d days)' % alpha.REPORT_DAYS)
+# a raw capture with a web login in it stays out of the report (its decoded .nwl has the login hidden)
+capl = os.path.join(TMP, 'x_H_web_page_network.pcap')
+open(capl, 'wb').write(b'\xd4\xc3\xb2\xa1' + bytes((1 << 22) - 12) + b'POST /api/user/login HTTP/1.1\r\n\r\n{"password":"c2VjcmV0"}')   # across two reads
+n1, b1 = alpha._no_login('session/d/vendor/captures/x.pcap', alpha.FileItem(capl))
+ok(n1.endswith('.LEFT-OUT.txt') and isinstance(b1, str) and 'c2VjcmV0' not in b1, 'raw capture with a login: left out, with a note')
+open(capl, 'wb').write(b'\xd4\xc3\xb2\xa1POST /api/layer/readAllList HTTP/1.1')
+fi = alpha.FileItem(capl); ok(alpha._no_login('a/x.pcap1', fi) == ('a/x.pcap1', fi) and alpha._no_login('a/login.nwl', fi)[1] is fi, 'one without a login, and recordings: as they are')
+# the H web page's recordings and files are kept for good (the reference for replacing it), with the side files they need
+def old_file(rel):
+    p = os.path.join(os.environ['OPENNOVA_DIAG'], '2020-02-02', *rel.split('/')); os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, 'wb').write(bytes(2048)); os.utime(p, (time.time() - 400 * 86400,) * 2); return p
+web = [old_file(x) for x in ('vendor/relay/101010_hweb_10.20.30.40.nwl', 'vendor/captures/101010_H_web_page_network.pcap', 'vendor/web/H2_V2/app.js', 'bodies/resp_1.bin')]
+gone = [old_file(x) for x in ('20200202-1_1.nwl', 'vendor/relay/101010_lct_10.20.30.40.nwl', 'vendor/captures/101010_NovaLCT_network.pcap')]
+rm3 = alpha.prune()
+ok(all(map(os.path.exists, web)) and not any(map(os.path.exists, gone)) and rm3 == ['2020-02-02 (all but the H web page)'], 'the H web page is never cleaned up, the rest of that day is: %s' % rm3)
+ok(alpha.prune() == [], 'the next look removes nothing more')
 write_ver()
 
 # ------------------------------------------------------------------ the alpha package
@@ -551,6 +621,26 @@ ok(not priv and root + 'README-ALPHA.md' in pn and root + 'tools/alpha.py' in pn
 ok((pz.getinfo(root + 'Start Open Nova.command').external_attr >> 16) & 0o111, 'the macOS launcher stays executable')
 src_ver = json.load(open(os.path.join(os.path.dirname(HERE), 'app', 'version.json'), encoding='utf-8'))
 ok(src_ver == real and src_ver.get('channel') != 'alpha', 'the source app/version.json is left as it was (dev)')
+# one number, one build: the same code may be built again under its number, different code under a used number stops
+pz.close()
+buf = io.StringIO(); so = sys.stdout; sys.stdout = buf
+try: make_package.main(['--alpha', '--no-unlock-code', '--out', out]); again = ''
+except SystemExit as e: again = str(e)
+finally: sys.stdout = so
+ok(not again and os.path.isfile(zp), 'the same code rebuilt under its own number is allowed (%s)' % again)
+os.makedirs(os.path.join(out, 'old'), exist_ok=True)
+with zipfile.ZipFile(zp) as src, zipfile.ZipFile(os.path.join(out, 'old', os.path.basename(zp)), 'w') as dst:
+    for n in src.namelist():
+        b = src.read(n)
+        if n == root + 'app/version.json': b = json.dumps(dict(json.loads(b), build='20200101-deadbeef')).encode()
+        dst.writestr(n, b)
+buf = io.StringIO(); so = sys.stdout; sys.stdout = buf
+try: make_package.main(['--alpha', '--no-unlock-code', '--out', out]); clash = ''
+except SystemExit as e: clash = str(e)
+finally: sys.stdout = so
+ok('already built from different code' in clash and 'Bump' in clash and real['version'] in clash,
+   'different code under a number already built (found in a folder below dist) stops the build: %s' % clash[:120])
+ok(set(make_package.built_before(real['version'], [out])) >= {'deadbeef'}, 'built_before reads each zip\'s own version.json')
 
 hs.shutdown()
 shutil.rmtree(TMP, ignore_errors=True)

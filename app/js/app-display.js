@@ -56,13 +56,15 @@ function dispRun(method, arg, t, label) {
     var bad = rs.filter(function (r) { return !r.ok; });
     log('display', { action: label, scope: t.text, processors: rs.length, failed: bad.map(function (r) { return r.dev.name + ': ' + r.error; }) });
     toast(bad.length ? label + ' failed on ' + bad.map(function (r) { return r.dev.hw.name + ' (' + r.error + ')'; }).join(', ') : label + ' · ' + t.text + (rs.length > 1 ? ' on ' + rs.length + ' processors' : ''));
-    return !bad.length;
+    return !bad.length ? true : bad.length < rs.length ? 'part' : false;   // 'part': some processors did it, some didn't
   });
 }
 function dispSet(mode) {
+  disp.seq = (disp.seq || 0) + 1;   // a running Identify must not end it (dispIdentify)
   return dispRun('display', mode, dispTargets(null), mode === 'blackout' ? 'Blackout' : mode === 'freeze' ? 'Freeze' : 'Normal').then(function (ok) {
-    // only what the processors confirmed: a failed Normal keeps the red banner (the wall may still be black / frozen)
-    if (ok) { disp.mode = mode; if (mode === 'normal') { disp.pattern = null; disp.scope = ''; } }
+    // a blackout / freeze that reached any processor is on (the button must then bring the picture back); Normal counts only
+    // when every processor confirmed it: else the banner stays (part of the wall may still be black / frozen)
+    if (mode === 'normal' ? ok === true : ok) { disp.mode = mode; if (mode === 'normal') { disp.pattern = null; disp.scope = ''; } }
     renderDisplayBar();
   });
 }
@@ -70,7 +72,8 @@ function dispToggle(mode) { return dispSet(disp.mode === mode ? 'normal' : mode)
 function dispNormal() { return dispSet('normal'); }
 function dispPattern(code, cells) {
   var t = dispTargets(cells === undefined ? dispSelectionCells() : cells), name = (DRV.PATTERNS.filter(function (p) { return p[0] === code; })[0] || [code, code])[1];
-  if (code === 'normal') return dispRun('display', 'normal', t, 'Normal').then(function (ok) { if (ok) { disp.pattern = null; disp.scope = ''; } renderDisplayBar(); });
+  disp.seq = (disp.seq || 0) + 1;
+  if (code === 'normal') return dispRun('display', 'normal', t, 'Normal').then(function (ok) { if (ok === true) { disp.pattern = null; disp.scope = ''; } renderDisplayBar(); });
   return dispRun('pattern', code, t, 'Test pattern ' + name).then(function (ok) { if (ok) { disp.pattern = name; disp.scope = t.text; } renderDisplayBar(); });
 }
 // Identify one panel: it lights green on the wall (LCT's "Locate") for a moment, and pulses on the canvas.
@@ -80,17 +83,18 @@ function dispIdentify(s, cell) {
   // its 'done' step sets the panel back to normal (on NovaLCT the whole sending card): that would undo a blackout /
   // freeze / pattern behind the banner
   if (disp.mode !== 'normal' || disp.pattern) return toast('Identify is off while ' + (disp.pattern ? 'a test pattern' : disp.mode) + ' is on — press Normal first');
-  var t = dispTargets([full]);
+  var t = dispTargets([full]), seq = disp.seq;
   ui.identify = { sid: s.id, k: cell.k, until: Date.now() + DISP_IDENT_MS }; renderCanvas(allCells());
   dispRun('pattern', 'locate', t, 'Identify ' + portLabel(full.sender, full.port) + ' #' + (full.connect + 1)).then(function () {
     setTimeout(function () {
       ui.identify = null; renderCanvas(allCells());
+      if (disp.seq !== seq) return;   // blackout, freeze or a pattern came meanwhile: leave it on
       dispRun('display', 'normal', t, 'Identify done');
     }, DISP_IDENT_MS);
   });
 }
 function dispMapping(on) {
-  return dispRun('mapping', !!on, dispTargets(null), 'Mapping ' + (on ? 'on' : 'off')).then(function (ok) { if (ok) disp.mapping = !!on; renderDisplayBar(); });
+  return dispRun('mapping', !!on, dispTargets(null), 'Mapping ' + (on ? 'on' : 'off')).then(function (ok) { if (on ? ok : ok === true) disp.mapping = !!on; renderDisplayBar(); });
 }
 
 // ------------------------------------------------------------------ menus
@@ -150,7 +154,7 @@ function bindDisplay() {
   $('btnTest').onclick = function (e) { e.stopPropagation(); openTestMenu(this); };
   window.addEventListener('keydown', function (e) {   // VMP's shortcuts
     if (!e.altKey || e.ctrlKey || e.metaKey) return;
-    var k = e.key.toLowerCase();
+    var k = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : (/^Key([BFN])$/.exec(e.code || '') || ['', ''])[1].toLowerCase();   // a Mac's Option+B types “∫”
     if (k === 'b') { e.preventDefault(); e.stopPropagation(); dispToggle('blackout'); }
     else if (k === 'f') { e.preventDefault(); e.stopPropagation(); dispToggle('freeze'); }
     else if (k === 'n') { e.preventDefault(); e.stopPropagation(); dispNormal(); }

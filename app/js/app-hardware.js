@@ -15,7 +15,7 @@
 // How each kind of processor is reached lives in the drivers (drv-core.js + drv-lct / drv-unico / drv-coex / drv-offline);
 // this file is the UI around them (design phase 3). The Hardware card has no Send button any more (user, 2026-10-11: send only
 // from the header Send ▾, to all or to one — app-save.js); hwSend / hwSendAll stay here and are what Send ▾ calls.
-// Owns: HW_BG_MS, hwBackground, hwErrText, hwForget, hwBegin, hwEnd, HW_BUSY_WORDS, hwWriting, HW_HELPER, hwLiveDiff, hwTick, hw, hwSenderName, hwPairs, hwPing, hwModelKey, hwDetectedOf, hwPortDetected,
+// Owns: HW_BG_MS, hwBackground, hwErrText, hwForget, hwBegin, hwEnd, HW_BUSY_WORDS, hwWriting, HW_HELPER, hwLiveDiff, hwTick, hw, hwSenderName, hwPairs, hwPing, hwFirewall, hwLivePoll, hwModelKey, hwDetectedOf, hwPortDetected,
 // hwTileText, hwPortCells, hwTileProblem, hwGroups, hwPanelFor, hwQuickAdd, hwFind, hwLink, hwUnlink,
 // hwSimulate, hwDetect, lctUuid, hwSendModel, hwSendCheck, hwSend, renderHwCard, bindHardware, hwWhere, hwLinkCards.
 // Depends on: app-core (P, ui, $, uid, esc, fmt, toast, commit), app-log (log), app-processors
@@ -32,8 +32,55 @@ var hw = { helper: null, found: [], busy: '', last: '', live: {}, watch: {} };  
 
 function hwPing() {
   return fetch(HW_HELPER + '/api/hw/ping').then(function (r) { return r.json(); })
-    .then(function (j) { hw.helper = !!j.ok; }, function () { hw.helper = false; })
+    .then(function (j) { hw.helper = !!j.ok; hwFirewall(j.firewall); }, function () { hw.helper = false; })
     .then(function () { var d = devSelected && devSelected(); if (d) renderHwCard(d); });
+}
+
+// NovaLCT's own colour values, from its traffic (tools/livestate.py): every 2 s while an NovaLCT-protocol processor is
+// linked; a newer value goes to the Screen Settings tab (app-screen.js scrFromLive) and the Monitor (app-health.js).
+function hwLivePoll() {
+  if (hw.helper !== true) return;
+  var ds = (P.devices || []).filter(function (d) { return d.hw && ['unico', 'coex', 'offline'].indexOf(d.hw.kind) < 0; });
+  if (!ds.length) return;
+  fetch(HW_HELPER + '/api/hw/livestate').then(function (r) { return r.json(); }).then(function (j) {
+    hw.livestate = (j && j.states) || {}; hw.liveAt = hw.liveAt || {};
+    ds.forEach(function (d) {
+      var st = hw.livestate[String(d.hw.host).split('%')[0]] || hw.livestate[d.hw.host];
+      if (!st || hw.liveAt[d.id] === st.at) return;
+      // the page was just loaded and NovaLCT has gone: a value from minutes ago may be older than what was sent from here
+      var hw0 = typeof hlt !== 'undefined' && hlt.watch[d.id];
+      if (hw.liveAt[d.id] === undefined && st.ago > 15 && !(hw0 && hw0.busy)) return;
+      hw.liveAt[d.id] = st.at;
+      if (typeof scrFromLive === 'function') scrFromLive(d, st);
+    });
+  }, function () { /* helper away: the ping says so */ });
+  // An H with its web login saved, while NovaLCT holds it: the screens' brightness as the H has it, through its own web
+  // page's read (/api/hw/hweb/brightness; the web page is another service, so it works alongside NovaLCT). Every 5 s.
+  var now = Date.now(); hw.hwebBrAt = hw.hwebBrAt || {}; hw.hwebBr = hw.hwebBr || {};
+  ds.forEach(function (d) {
+    var w = typeof hlt !== 'undefined' && hlt.watch[d.id], hs = hw.hweb && hw.hweb[d.hw.host];
+    if (!w || !w.busy || !olIsH(d) || !(d.hw.web || (hs && hs.login)) || now - (hw.hwebBrAt[d.id] || 0) < 5000) return;
+    hw.hwebBrAt[d.id] = now;
+    DRV.post('lct', '/api/hw/hweb/brightness', { host: String(d.hw.host).split('%')[0] }).then(function (r) {
+      if (!r || !r.ok || !r.screens || !r.screens.length) return;
+      var b = r.screens.filter(function (s) { return s.brightness !== null; }).map(function (s) { return s.brightness; });
+      if (!b.length) return;
+      var was = hw.hwebBr[d.id]; hw.hwebBr[d.id] = { screens: r.screens, at: Date.now() };
+      if (was && JSON.stringify(was.screens) === JSON.stringify(r.screens)) return;
+      // which of the H's screens is which project screen isn't known: only when they all agree (the Monitor lists each)
+      if (b.some(function (v) { return v !== b[0]; })) return;
+      if (typeof scrFromOutside === 'function') scrFromOutside(d, { brightness: b[0] }, 'on the H (its web page)');
+    }, function () { /* helper away */ });
+  });
+}
+// The helper's firewall check (tools/sysdiag.py fw_check, novalink.fw_watch): blocked / notAllowed = the search hears no
+// replies. Said once per change, logged; the online list shows it with the fix (app-online.js olFwHtml).
+function hwFirewall(fw) {
+  var was = hw.firewall && hw.firewall.state + hw.firewall.line;
+  hw.firewall = fw || null;
+  if (!fw || was === fw.state + fw.line) return;
+  log('firewall', { state: fw.state, line: fw.line });
+  if (fw.state === 'blocked' || fw.state === 'notAllowed') toast('⚠ ' + fw.line + ' — Add processor shows how to fix it');
 }
 
 // Where a link goes, for people: "192.168.0.10:5200", "USB COM3" for a USB / serial link (host "serial:COM3", drv-lct.js),
@@ -281,7 +328,7 @@ function hwDetect(d, auto) {
   var gen = (hw.gen || {})[d.id] || 0;
   var req = DRV.of(d).detect(d, { auto: !!auto, known: known, pairs: hwPairs(d) }).then(function (r) {   // drv-*.js
     if (gen !== ((hw.gen || {})[d.id] || 0) || !d.hw) throw new Error('the link changed while detecting');
-    if (r.busy && auto) return null;   // the helper's link is held by a Send / Save: skip this live check quietly
+    if (r.busy && auto) { w.err = ''; return null; }   // the helper's link is held by a Send / Save: skip this live check quietly
     if (!r.ok) throw new Error(r.error || 'detect failed');
     return r.cards;
   });
@@ -293,6 +340,7 @@ function hwDetect(d, auto) {
     hw.live[d.id] = { at: Date.now(), cards: cards, panels: n, ports: np };
     w.err = '';
     if (!auto || !prev || diff.length) {
+      if (diff && diff.length && typeof rbSoon === 'function') rbSoon(d);   // the layout behind it may have changed (app-readback.js)
       log('hw_detect', { processor: d.name, kind: d.hw.kind, live: !!auto, ports: np, panels: n, changes: diff || undefined,
         errors: cards.filter(function (c) { return c.error; }).map(function (c) { return c.error; }) });
       if (diff && diff.length) toast(deviceLabel(d) + ': ' + diff.slice(0, 3).join(' · ') + (diff.length > 3 ? ' · +' + (diff.length - 3) + ' more' : ''));
@@ -374,7 +422,10 @@ function hwSend(d, dry, opts) {
   if (!dry && !opts.noConfirm && plan.confirm && !confirm(plan.confirm)) return Promise.resolve(false);
   if (!hwBegin(dry ? 'dry' : 'send')) return Promise.resolve(false); renderHwCard(d);
   var okSent = false;
-  return drv.send(d, plan, !!dry).then(function (r) {
+  // what the processor holds now is copied first (app-hwcopy.js); one that can't be read is asked about
+  return (dry ? Promise.resolve(true) : hcBefore(d, 'Before Send')).then(function (go) {
+    return go ? drv.send(d, plan, !!dry) : { ok: false, error: 'stopped: what it holds couldn’t be copied', text: 'Not sent: what the processor holds couldn’t be copied' };
+  }).then(function (r) {
     okSent = !!r.ok;
     hw.last = r.text + ((r.warnings || []).length ? '\n' + r.warnings.join('\n') : '');
     log('hw_send', { processor: d.name, kind: d.hw.kind, dry: !!dry, ok: r.ok, panels: plan.count, pairs: plan.pairs, frames: r.frames, warnings: r.warnings, error: r.error, log: r.log });
@@ -423,7 +474,7 @@ function renderHwCard(d) {
       '<div class="row"><button data-hw="simulate" title="Try the app with a simulated processor: no hardware, it detects what the project places">Simulate</button></div>';
     return;
   }
-  if (hw.helper === false && !sim) h += '<p class="hint">The local helper isn’t running. Start <b>tools\\novalink.py serve</b> (launch config “novalink”) on this computer, then <button class="mini" data-hw="ping">Retry</button></p>';
+  if (hw.helper === false && !sim) h += '<p class="hint">The local helper isn’t running. Close Open Nova and start it again (Start Open Nova), then <button class="mini" data-hw="ping">Retry</button></p>';
   if (d.hw) {
     h += '<p class="hw-link"><b>' + esc(d.hw.name) + '</b>' + (sim ? itip('No hardware: it detects what the project places, and Send only checks the layout.') : ' · ' + esc(hwWhere(d.hw.host, d.hw.port)) + (typeof nwOf === 'function' && nwOf(d.hw) ? ' · ' + esc(nwShort(nwOf(d.hw))) : '') + '<br><span class="hint">' +
         (d.hw.kind === 'unico' || d.hw.kind === 'coex' ? 'SN ' + esc(d.hw.sn || '-') : hwLinkCards(d.hw.senders)) + '</span>') + '</p>' +
@@ -435,7 +486,8 @@ function renderHwCard(d) {
       (busy === 'send' ? '<span class="hint">Sending…</span>' : '') +
       (sim && typeof olMode === 'function' && olMode() === 'offline' ? '' : '<button class="mini" data-hw="unlink" title="Forget the link">×</button>') + '</div>' +   // offline: always simulated
       '<div class="row"><button data-hw="compare" title="Project vs what the processor has / detects, port by port">Compare</button>' +
-      (caps.readLayout ? '<button data-hw="readlayout" title="Replace what the project has on this processor with the layout it holds (Ctrl+Z undoes it)">Read layout</button>' : '') +
+      (caps.readLayout ? '<button data-hw="readlayout" title="Replace what the project has on this processor with the layout it holds (Ctrl+Z undoes it)">Read layout</button>' +
+        '<button data-hw="putback" title="What this processor held before each Send (layout, port backup) or receiving-card file, and the way back">Put back…</button>' : '') +
       (caps.save ? '<button data-hw="save"' + (busy ? ' disabled' : '') + ' title="Store the settings in the processor’s flash (asks first). Never part of Send.">' + (hw.unsaved && hw.unsaved[d.id] ? 'Save ●' : 'Save') + '</button>' : '') +
       (caps.applyMode === 'live' && !sim ? '<label class="chk" title="Apply each edit to this processor a moment after you make it, as its own app does"><input type="checkbox" data-hw="liveapply"' + (d.hw.liveApply === false ? '' : ' checked') + '> Apply edits live</label>' : '') + '</div>';
     var hz = String(d.hw.host).split('%'), cf = !sim && (hw.conflicts || []).filter(function (c) { return c.indexOf(' ' + hz[0] + ' ') >= 0; })[0];
@@ -449,7 +501,8 @@ function renderHwCard(d) {
     var hl = !sim && olIsH(d), hs = hl && hw.hweb && hw.hweb[d.hw.host];
     h += '<div class="row"><button class="mini" data-hw="info" title="Read the processor’s identity, firmware, cards and inputs (read-only)">' + (di && di.busy ? 'Reading…' : di ? 'Refresh device info' : 'Device info') + '</button>' +
       (hl ? '<button class="mini" data-hw="hlogin" title="The login of the H’s own web page: Open Nova reads the chassis model and output cards with it. Kept on this computer only, sent only to this H.' +
-        (d.hw.web ? ' Read: ' + esc(hwSenderName(d.hw.web.modelId)) + (d.hw.web.sw ? ', firmware ' + esc(d.hw.web.sw) : '') : '') + '">H login' + (d.hw.web || (hs && hs.login) ? ' ✓' : '…') + '</button>' : '') + '</div>';
+        (d.hw.web ? ' Read: ' + esc(hwSenderName(d.hw.web.modelId)) + (d.hw.web.sw ? ', firmware ' + esc(d.hw.web.sw) : '') : '') + '">H login' + (d.hw.web || (hs && hs.login) ? ' ✓' : '…') + '</button>' +
+      '<button class="mini" data-hw="hweb" title="Record what the H’s own web page does, and see which of its functions are recorded so far">Web page…</button>' : '') + '</div>';
     var mid = d.hw.modelId != null ? d.hw.modelId : procModel(d.model).modelId;   // ModelID moved here from Processor properties (UI cleanup item 6)
     if (di && di.r) h += di.r.ok ? '<table class="hw-info">' + (mid != null ? [['ModelID', '0x' + Number(mid).toString(16).toUpperCase()]] : []).concat(typeof nwInfoRow === 'function' ? nwInfoRow(d) : [], di.r.rows).map(function (x) { return '<tr><th>' + esc(x[0]) + '</th><td>' + esc(x[1]) + '</td></tr>'; }).join('') +
       (di.r.inputs.length ? '<tr><th>Inputs</th><td>' + di.r.inputs.map(function (x) { return '<span class="' + (x.signal ? '' : 'hint') + '">' + esc(x.name) + ': ' + esc(x.text) + '</span>'; }).join('<br>') + '</td></tr>' : '') + '</table>'
@@ -522,10 +575,12 @@ function bindHardware() {
     if (a === 'compare') return hwCompare(d);
     if (a === 'adopt') return hwAdopt(d);
     if (a === 'readlayout') return rbRead([d], true);
+    if (a === 'putback') return hcOpen(d);   // app-hwcopy.js
     if (a === 'svc') return svOpen(d, b.dataset.act);
     if (a === 'save') return hwSaveDevices([d]);
     if (a === 'unlink') return hwUnlink(d);
     if (a === 'hlogin') return hlOpen(d);   // app-online.js
+    if (a === 'hweb') return vndWebOpen(d);   // app-vendor.js
     if (a === 'info') {
       var x = DRV.of(d); if (!x.deviceInfo) return toast('Device info isn’t available for this processor yet');
       hw.info = hw.info || {}; hw.info[d.id] = { busy: true, r: hw.info[d.id] && hw.info[d.id].r }; renderHwCard(d);
@@ -536,6 +591,8 @@ function bindHardware() {
     if (a === 'qa') return hwQuickAdd(hwGroups(d)[+b.dataset.g]);
   });
   hwPing();
+  setTimeout(hwPing, 12000); setInterval(hwPing, 60000);   // carries the helper's firewall check: fixed (or blocked) later shows without a reload
+  setInterval(hwLivePoll, 2000);   // NovaLCT's own colour values while it runs (tools/livestate.py)
   setInterval(hwTick, 1000);
   setInterval(hwBackground, 5000);   // decides itself when a search is due
   // projects saved by the first version kept a detection in the project: it's live state now

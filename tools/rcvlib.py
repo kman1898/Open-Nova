@@ -7,6 +7,7 @@ file is moved to LIB_DIR\\_removed (never deleted).
     get(id)                -> (bytes, name)
     remove(id)             -> True
     conflicts(entries)     -> [{key, label, files: [{id, name, cabinet, firmware}]}]   same cabinet, different firmware
+    current(cards)         -> [{text, count, ncp, files}]   which library file the cards run now (the way back)
     match(cards, family)   -> {id: [{cabinet, level, title, sendable, total, reasons}]} every file checked against the cards
 
 Same cabinet = same card model, cabinet size, module size, driver chip and scan (docs/RCV_FILE_GUARD.md §4 values); its
@@ -135,6 +136,35 @@ def conflicts(es=None):
             for f in files: f.pop('s', None)
             out.append({'key': list(k), 'label': label, 'firmware': sorted({f['firmware'] for f in files if f['firmware']}), 'files': files})
     return out
+
+
+def current(cards):
+    """What the cards run now -> [{text, count, ncp, files: [{id, name, cabinet}]}], the most common first. A card configured by an NCP
+    names its cabinet (0x06000200): files = the library's NCPs for that cabinet, maker and card, without another firmware. An .rcfgx
+    leaves no name on the card, so files is empty: nothing here can tell which one it was."""
+    n = rcvguard.norm; groups = {}
+    for c in cards:
+        i = c.get('id') or {}
+        named = bool(i.get('ncp') and i.get('cabinet'))
+        fw = (i.get('fw') or {}).get('fpga')
+        fw = rcvguard.vnorm(fw) if fw else None
+        text = ' '.join(x for x in (i.get('mfr'), i.get('cabinet')) if x) if named else rcvguard.summary(i) if i else ''
+        k = (n(i.get('mfr')), n(i.get('cabinet')), n(i.get('cardName')), fw) if named else ('', text)
+        g = groups.setdefault(k, {'text': text or 'not reported', 'count': 0, 'ncp': bool(i.get('ncp')), 'files': [], 'at': (named, fw, i)})
+        g['count'] += 1
+    es = entries(full=True) if any(g['at'][0] for g in groups.values()) else []
+    same = lambda a, b: not a or not b or n(a) == n(b)
+    for g in groups.values():
+        named, fw, i = g.pop('at')
+        if not named: continue
+        for e in reversed(es):   # the newest first
+            if e['kind'] != 'ncp': continue
+            for ci, f in enumerate((e.get('ident') or {}).get('cabinets') or []):
+                ff = (f.get('fw') or {}).get('fpga')
+                if n(f.get('cabinet')) == n(i.get('cabinet')) and same(f.get('mfr'), i.get('mfr')) and same(f.get('cardName'), i.get('cardName')) \
+                        and (not ff or not fw or rcvguard.vnorm(ff) == fw):
+                    g['files'].append({'id': e['id'], 'name': e['name'], 'cabinet': ci})
+    return sorted(groups.values(), key=lambda g: -g['count'])
 
 
 def match(cards, family):

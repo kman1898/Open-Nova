@@ -99,7 +99,7 @@ function liveApplyNow() {
       var s0 = devSelected && devSelected(); if (s0) renderHwCard(s0); return;
     }
     hw.applying = hw.applying || {}; hw.applying[d.id] = true; renderUnsaved();
-    drv.send(d, plan, false).then(function (r) {
+    hcLive(d).then(function (go) { return go ? drv.send(d, plan, false) : { ok: false, error: 'what it holds couldn’t be copied first' }; }).then(function (r) {
       log('live_apply', { processor: d.name, ok: r.ok, panels: plan.count, error: r.error, warnings: r.warnings });
       if (r.ok) { liveSet(d, key); hwMarkUnsaved(d, 'edits applied live'); }
       else { d.hw.liveApply = false; commit(); toast(deviceLabel(d) + ': applying the edit failed (' + (r.error || 'read-back mismatch') + ') — live apply paused for it'); }
@@ -159,7 +159,7 @@ function renderUnsaved(noPipe) {   // noPipe: renderAll draws the pipeline itsel
   var list = hwUnsaved(), applying = hw.applying && Object.keys(hw.applying).some(function (k) { return hw.applying[k]; }), names = list.map(deviceLabel).join(', ');
   bar.hidden = !list.length && !applying;   // stays visible on every tab (§2.3)
   $('unsavedText').textContent = applying ? 'Applying…' : 'Not saved: ' + names;
-  bar.title = applying ? 'Applying edits to the processor…' : list.length ? 'Not saved on ' + names + ' — a power cycle loses the live changes.' : '';   // proposal §5 wording
+  bar.title = applying ? 'Applying edits to the processor…' : list.length ? 'Not saved on ' + names + ' — a power cycle can lose the live changes.' + (list.some(function (d) { return d.hw.kind === 'lct'; }) ? ' NovaLCT saves them by itself when it closes.' : '') : '';   // proposal §5 wording
   // its Save = Save for exactly these processors; greyed only with the reason
   alphaOwn($('btnSaveBar'), !!hw.busy || !list.length, hw.busy ? 'Wait — ' + (HW_BUSY_WORDS[hw.busy] || hw.busy) + ' is still running' :
     !list.length ? 'Nothing to save yet — the edits are still being applied' : 'Save ' + names + ' to flash (asks first)');

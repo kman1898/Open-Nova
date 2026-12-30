@@ -201,8 +201,10 @@ function bindCanvas() {
         var snapped = magnetSnap(drag.s, nx, ny);
         nx = snapped.x; ny = snapped.y; ui.snapGuides = snapped.guides;
       }
-      var mdx = Math.max(nx, 0) - drag.ox, mdy = Math.max(ny, 0) - drag.oy;
-      drag.group.forEach(function (m) { m.s.x = Math.max(0, m.ox + mdx); m.s.y = Math.max(0, m.oy + mdy); });
+      // the whole group stops at the edge together: each on its own would squash the spacing
+      var minX = drag.group.reduce(function (a, m) { return Math.min(a, m.ox); }, drag.ox), minY = drag.group.reduce(function (a, m) { return Math.min(a, m.oy); }, drag.oy);
+      var mdx = Math.max(nx - drag.ox, -minX), mdy = Math.max(ny - drag.oy, -minY);
+      drag.group.forEach(function (m) { m.s.x = m.ox + mdx; m.s.y = m.oy + mdy; });
       renderCanvas(allCells());
       $('sX').value = drag.s.x; $('sY').value = drag.s.y;
       coordTagAt(screenBounds(drag.s));   // the cabinets' new top-left

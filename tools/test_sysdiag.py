@@ -321,6 +321,135 @@ ok(sysdiag.profile_lines(PROFILE_EN) == ['Public Profile Settings: State ON'] an
 ok(sysdiag._decode('Öffentlich'.encode('cp850'), 'cp850') == 'Öffentlich' and sysdiag._decode('Öffentlich'.encode('utf-8'), 'cp850') == 'Öffentlich',
    'console output: UTF-8 when it is, else the OEM code page')
 
+# ------------------------------------------------------------------ the firewall check (registry stand-ins, made-up paths)
+EXE = r'C:\Tools\Open Nova\python\python.exe'
+OTHER = r'C:\Old Open Nova\python\python.exe'
+def rule(action, proto, profiles, app=EXE, active='TRUE', d='In'):
+    return 'v2.10|Action=%s|Active=%s|Dir=%s|Protocol=%s|%sApp=%s|Name=python.exe|Desc=python.exe|Defer=User|' % (
+        action, active, d, proto, ''.join('Profile=%s|' % x for x in profiles), app)
+ON = {n: {'EnableFirewall': 1} for n in ('Domain', 'Private', 'Public')}
+pr = sysdiag.parse_fw_rule(rule('Block', 17, ['Public']))
+ok(pr['action'] == 'Block' and pr['dir'] == 'In' and pr['protocol'] == '17' and pr['profiles'] == ['Public'] and pr['app'] == EXE, 'a registry rule string parsed', pr)
+# the question closed / cancelled (or a screenshot closed it): Windows' own BLOCK rules for this python.exe on Public
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [rule('Block', 6, ['Public']), rule('Block', 17, ['Public'])], 'local': ON}, categories={'Public'})
+ok(c['state'] == 'blocked' and c['blocked'] == {'Public': ['TCP', 'UDP']} and 'Allow wasn\'t chosen' in c['line'] and EXE in c['fix'] and 'Private and Public' in c['fix']
+   and not c['managed'], 'the "allow Python?" question not answered Allow: blocked on Public, with the fix and this Python\'s path', c)
+# Windows 11 "This setting is managed by your organization" (Allow greyed out; seen on a tester's PC 2026-12-18): MDM / Intune
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [rule('Block', 6, ['Public']), rule('Block', 17, ['Public'])], 'local': ON,
+                                       'mdm': {'Public': {'EnableFirewall': 1, 'AllowLocalPolicyMerge': 0}}}, categories={'Public'})
+ok(c['state'] == 'blocked' and 'organization manages' in c['line'] and 'organization' in c['fix'] and 'Add by address' in c['fix']
+   and c['managed'] == {'Public': {'EnableFirewall': 1, 'AllowLocalPolicyMerge': 0}},
+   'managed by an organization (MDM): said so, the fix is to ask them, Add by address meanwhile; the values kept for the log', c)
+# a block rule wins over an allow rule
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [rule('Allow', 17, ['Private', 'Public']), rule('Block', 17, ['Public'])], 'local': ON}, categories={'Public'})
+ok(c['state'] == 'blocked', 'Block wins over Allow', c)
+# allowed on Private only, the show network is Public (no internet): not allowed there
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [rule('Allow', 6, ['Private']), rule('Allow', 17, ['Private'])], 'local': ON}, categories={'Public'})
+ok(c['state'] == 'notAllowed' and 'Public' in c['line'], 'allowed on Private only, the network is Public: not allowed (search may hear nothing)', c)
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [rule('Allow', 6, ['Private', 'Public']), rule('Allow', 17, ['Private', 'Public'])], 'local': ON}, categories={'Public', 'Private'})
+ok(c['state'] == 'ok' and c['allowed']['Public'] == ['TCP', 'UDP'], 'allowed on both: ok', c)
+# rules for another python.exe (an older Open Nova folder) don't count; an inactive or outbound rule doesn't either
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [rule('Allow', 17, ['Public'], app=OTHER), rule('Block', 17, ['Public'], active='FALSE'),
+                                               rule('Block', 17, ['Public'], d='Out')], 'local': ON}, categories={'Public'})
+ok(c['state'] == 'notAllowed' and c['rules'] == 0, 'another folder\'s Python, an inactive or an outbound rule: not this Python\'s', c)
+# the path written with %variables% / other case matches
+os.environ['ONTEST_ROOT'] = r'C:\Tools'
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [rule('Block', 17, ['Public'], app=r'%ONTEST_ROOT%\OPEN NOVA\python\python.exe')], 'local': ON}, categories={'Public'})
+ok(c['state'] == 'blocked', 'a rule path with %variables% and other letter case is this Python', c)
+# the firewall off on that profile; a rule with no profile = every profile; categories unknown = every profile checked
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [], 'local': dict(ON, Public={'EnableFirewall': 0})}, categories={'Public'})
+ok(c['state'] == 'ok' and 'off' in c['line'], 'the firewall off on the Public profile: ok', c)
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [rule('Block', 17, [])], 'local': ON}, categories=set())
+ok(c['state'] == 'blocked' and sorted(c['blocked']) == ['Domain', 'Private', 'Public'], 'no profile on the rule / networks unknown: every profile', c)
+# an administrator's policy: block all incoming; only policy rules count; notifications off (Windows never asks)
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [rule('Allow', 17, ['Public'])], 'local': ON, 'policy': {'Public': {'DoNotAllowExceptions': 1}}}, categories={'Public'})
+ok(c['state'] == 'blocked' and 'policy' in c['line'], 'policy: block all incoming connections', c)
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [], 'local': ON, 'policy': {'Public': {'AllowLocalPolicyMerge': 0, 'DisableNotifications': 1}}}, categories={'Public'})
+ok(c['state'] == 'notAllowed' and 'organization' in c['fix'] and any('doesn\'t ask' in x for x in c['policy']), 'policy: local rules ignored, Windows never asks: whoever manages it must allow it', c)
+# why a block: the profiles in force, a work / school join, security software (win_fw_facts through a stand-in runner)
+def facts_run(profiles, dsreg=(), products=()):
+    def run(cmd, timeout=10):
+        return json.dumps({'profiles': [dict(Name=n, **v) for n, v in profiles.items()], 'dsreg': list(dsreg), 'products': list(products)}), ''
+    return run
+OKP = {'Enabled': 'True', 'AllowInboundRules': 'True', 'AllowLocalFirewallRules': 'True', 'AllowUserApps': 'True', 'NotifyOnListen': 'True'}
+blk = {'state': 'blocked', 'profiles': ['Public'], 'exe': EXE}
+f = sysdiag.win_fw_facts(facts_run({'Public': dict(OKP, AllowInboundRules='False'), 'Private': OKP}))
+cs = sysdiag.fw_causes(blk, f)
+ok(len(cs) == 1 and 'Block all incoming' in cs[0]['why'] and 'Windows Security' in cs[0]['fix'], '"Block all incoming connections" on Public: found, with where to untick it', cs)
+f = sysdiag.win_fw_facts(facts_run({'Public': dict(OKP, AllowUserApps='False')}, ['AzureAdJoined : NO', 'WorkplaceJoined : YES', 'WorkplaceTenantName : Example Org'],
+                                   ['Example Security Firewall']))
+cs = sysdiag.fw_causes(blk, f)
+ok([c['why'].split(' ')[0] for c in cs] == ['a', 'this', 'security'] and 'Example Org' in cs[1]['why'] and 'Access work or school' in cs[1]['fix']
+   and EXE in cs[2]['fix'] and f['dsreg']['WorkplaceJoined'] == 'YES',
+   'a policy against allowing programs, a work account (its organization named), other security software: each found with its fix', cs)
+cs = sysdiag.fw_causes(blk, sysdiag.win_fw_facts(facts_run({'Public': OKP}, ['AzureAdJoined : NO', 'DomainJoined : NO'])))
+ok(cs == [], 'nothing unusual: no cause claimed', cs)
+ft = sysdiag.facts_text(sysdiag.win_fw_facts(facts_run({'Public': dict(OKP, AllowUserApps='False')}, ['DomainJoined : NO'])))
+ok('Public AllowInboundRules=True AllowLocalFirewallRules=True AllowUserApps=False' in ft and 'DomainJoined=NO' in ft and 'none registered' in ft,
+   'the facts in one log line', ft)
+f = sysdiag.win_fw_facts(lambda cmd, timeout=10: ('not json', ''))
+ok(f['errors'] and f['profiles'] == {}, 'PowerShell said something else: the error kept, nothing guessed', f)
+# a work account added for mail / Office (WorkplaceJoined) manages nothing by itself: no cause; it is one when a policy is in force
+WORK = ['AzureAdJoined : NO', 'DomainJoined : NO', 'WorkplaceJoined : YES', 'WorkplaceTenantName : Example Org', 'WorkplaceMdmUrl : https://mdm.example.invalid/x']
+f = sysdiag.win_fw_facts(facts_run({'Public': OKP}, WORK))
+ok(sysdiag.fw_causes(blk, f) == [], 'only a work account added in Windows: not said to manage this PC', sysdiag.fw_causes(blk, f))
+cs = sysdiag.fw_causes(dict(blk, managed={'Public': {'AllowLocalPolicyMerge': 0}}), f)
+ok(len(cs) == 1 and 'Example Org' in cs[0]['why'], '... with an organization\'s firewall policy here: said', cs)
+ok(len(sysdiag.fw_causes(blk, sysdiag.win_fw_facts(facts_run({'Public': OKP}, ['AzureAdJoined : YES', 'TenantName : Example Org'])))) == 1, 'a PC joined to an organization: said')
+# the usual fix stays, after the causes (fw_check, Windows' part through stand-ins)
+keep = sysdiag.fw_check_windows, sysdiag.win_fw_facts, sys.platform
+base_fix = sysdiag.FW_FIX % EXE
+try:
+    sys.platform = 'win32'
+    sysdiag.fw_check_windows = lambda exe: {'state': 'blocked', 'line': 'x', 'fix': base_fix, 'profiles': ['Public'], 'errors': []}
+    sysdiag.win_fw_facts = lambda: f
+    c1 = sysdiag.fw_check(EXE)
+    sysdiag.win_fw_facts = lambda: dict(f, products=['Example Security Firewall'])
+    c2 = sysdiag.fw_check(EXE)
+finally: sysdiag.fw_check_windows, sysdiag.win_fw_facts, sys.platform = keep
+ok(c1['fix'] == base_fix, 'no cause found: the usual fix as it was', c1['fix'])
+ok(c2['fix'].startswith('Cause: security software') and c2['fix'].endswith(base_fix), 'a cause found: it first, the usual fix still there after it', c2['fix'])
+# only TCP blocked: the search's replies are UDP
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [rule('Block', 6, ['Public']), rule('Allow', 17, ['Public'])], 'local': ON}, categories={'Public'})
+ok(c['state'] == 'ok' and 'TCP' in c['line'] and 'other devices' in c['line'] and c['blocked'] == {'Public': ['TCP']}, 'only incoming TCP blocked, UDP allowed: the search hears; other devices may not open the app: said', c)
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [rule('Block', 6, ['Public'])], 'local': ON}, categories={'Public'})
+ok(c['state'] == 'notAllowed' and 'hasn\'t allowed' in c['line'], 'only TCP blocked, UDP not allowed: not allowed yet, not "blocks"', c)
+# the profile lets in everything no rule blocks (DefaultInboundAction 0)
+LET = dict(ON, Public={'EnableFirewall': 1, 'DefaultInboundAction': 0})
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [], 'local': LET}, categories={'Public'})
+ok(c['state'] == 'ok', 'incoming connections allowed unless a rule blocks them: ok without a rule', c)
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [rule('Block', 17, ['Public'])], 'local': LET}, categories={'Public'})
+ok(c['state'] == 'blocked', '... a block rule still blocks', c)
+c = sysdiag.fw_check_windows(EXE, reg={'rules': [], 'local': LET, 'policy': {'Public': {'DefaultInboundAction': 1}}}, categories={'Public'})
+ok(c['state'] == 'notAllowed', '... and an administrator\'s policy counts before the local setting', c)
+if sys.platform == 'win32':   # this computer's own registry, read only: the policy rule lists are only there with a policy
+    e = sysdiag.win_fw_read()['errors']
+    ok(not e, 'no policy rules on this computer is no error', e)
+# macOS (socketfilterfw text, a stand-in runner)
+def mac(glob, blockall, app):
+    def run(cmd, timeout=10):
+        return {'--getglobalstate': glob, '--getblockall': blockall, '--getappblocked': app}[cmd[1]], ''
+    return run
+MEXE = '/Applications/Open Nova/python/bin/python3'
+c = sysdiag.fw_check_mac(MEXE, mac('Firewall is disabled. (State = 0)', 'Block all DISABLED!', ''))
+ok(c['state'] == 'ok', 'macOS: firewall off', c)
+c = sysdiag.fw_check_mac(MEXE, mac('Firewall is enabled. (State = 1)', 'Block all DISABLED!', 'The application %s is blocked from receiving incoming connections.' % MEXE))
+ok(c['state'] == 'blocked' and MEXE in c['fix'], 'macOS: this Python blocked', c)
+c = sysdiag.fw_check_mac(MEXE, mac('Firewall is enabled. (State = 1)', 'Block all ENABLED!', ''))
+ok(c['state'] == 'blocked' and 'all incoming' in c['line'], 'macOS: block all incoming connections', c)
+c = sysdiag.fw_check_mac(MEXE, mac('Firewall is enabled. (State = 1)', 'Block all DISABLED!', 'The application %s is permitted to receive incoming connections.' % MEXE))
+ok(c['state'] == 'ok', 'macOS: this Python permitted', c)
+# downloaded marks: Windows Zone.Identifier (an NTFS stream), else nothing to say
+if sys.platform == 'win32':
+    td = tempfile.mkdtemp(); f1, f2 = os.path.join(td, 'a.bat'), os.path.join(td, 'b.bat')
+    for f in (f1, f2): open(f, 'w').close()
+    try:
+        with open(f1 + ':Zone.Identifier', 'w') as z: z.write('[ZoneTransfer]\nZoneId=3\n')
+        dm = sysdiag.downloaded_marks([f1, f2, os.path.join(td, 'missing.bat')])
+        ok(dm == [{'file': f1, 'mark': 'ZoneId=3 (internet)'}], 'Windows: a file marked as downloaded (Zone.Identifier) found, the others not', dm)
+    except OSError as e:
+        print('SKIP Zone.Identifier (not NTFS here: %s)' % e)
+
 # ------------------------------------------------------------------ one part failing doesn't stop the others; the Markdown
 real_sys = sysdiag.system_info
 sysdiag.system_info = lambda: 1 / 0

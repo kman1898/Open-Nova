@@ -56,6 +56,9 @@ RING = 5000
 SENT_KEEP = 64                     # requests kept per link to recognise their echoes
 COEX_UDP = (54622, 54623, 54624, 54700)   # VMP / COEX announcements + backup discovery (VENDOR_CAPTURE.md §3)
 PROC_PORTS = range(5200, 5233)     # TG on TCP: 5200 MCTRL / VX, 5201+ per H output card (the Wireshark plug-in's ports)
+WEB_PORTS = (80, 443, 8080, 8088, 8001)   # web pages / HTTP APIs (an H's page + its WebSocket, Unico, COEX): never searched for
+# NovaStar frames (tester PC 2026-12-18: a capture that began inside an H's compressed page script on port 80 gave bogus
+# frames and junk); their HTTP is still decoded
 DEV_NAMES = {0: 'sender', 1: 'rx', 2: 'dev2', 3: 'distributor', 4: 'function'}
 # Names from captures that the doc tables don't carry ([R] in the docs); dev -> addr -> name
 CURATED = {
@@ -153,6 +156,51 @@ def frame_data_len(b):
     return 0 if b[0] == 0x55 and b[10] == 0 else struct.unpack_from('<H', b, 16)[0]
 
 
+def _sum_at(b, i, n):
+    """The frame at b[i] with n bytes of data has the right checksum."""
+    return len(b) - i >= 20 + n and struct.unpack_from('<H', b, i + 18 + n)[0] == (0x5555 + sum(b[i + 2:i + 18 + n])) & 0xFFFF
+
+
+def frame_len(b, i=0):
+    """The whole frame at b[i] (55 AA / AA 55): its length, or None while more bytes are needed. A reply with an error
+    status may name a data length and carry no data: its checksum then follows the 18-byte header (an H2 asked about a
+    sending card that port hasn't got, tester PC 2026-12-18: reading 20 + n took the next reply's first bytes, and every
+    reply after that was lost or junk)."""
+    if len(b) - i < 20: return None
+    n = frame_data_len(b[i:i + 20])
+    if n and b[i] == 0xAA and b[i + 2] != 0 and _sum_at(b, i, 0): return 20
+    return 20 + n if len(b) - i >= 20 + n else None
+
+
+def _header_at(b, i):
+    """The next 55 AA / AA 55 at or after b[i], or -1."""
+    return min([x for x in (b.find(b'\x55\xAA', i), b.find(b'\xAA\x55', i)) if x >= 0], default=-1)
+
+
+def _likely(b, j):
+    """The 20 bytes at b[j] could be a frame's header (the computer's side is FE / 00, read or write)."""
+    return frame_data_len(b[j:j + 20]) <= 65000 and b[j + 10] in (0, 1) and b[j + (4 if b[j] == 0x55 else 5)] in (0xFE, 0x00)
+
+
+def good_after(b, i=0):
+    """Where the first whole frame with a right checksum begins after b[i], or -1. A header at b[i] that names more bytes
+    than are here, with a good frame inside them, was no header (a capture that joined in the middle of a frame)."""
+    while True:
+        i = _header_at(b, i + 1)
+        if i < 0 or len(b) - i < 20: return -1
+        if _likely(b, i):
+            L = frame_len(b, i)
+            if L and _sum_at(b, i, L - 20): return i
+
+
+def _part_in(b, i, end):
+    """A frame that isn't whole yet may begin between b[i] and b[end]."""
+    while True:
+        i = _header_at(b, i + 1)
+        if i < 0 or i >= end: return False
+        if len(b) - i < 20 or _likely(b, i) and frame_len(b, i) is None: return True
+
+
 def decode(b):
     """A NovaLCT-protocol frame -> fields (request 55 AA, reply AA 55; docs/HW_PROTOCOL.md), or None."""
     if len(b) < 20 or b[:2] not in (b'\x55\xAA', b'\xAA\x55'): return None
@@ -162,6 +210,7 @@ def decode(b):
          'op': 'write' if op == 1 else 'read' if op == 0 else op, 'r2': r2, 'addr': '0x%08X' % addr, 'len': ln}
     if b[0] == 0xAA: d['status'] = b[2]
     n = frame_data_len(b)                           # a read request names the length it wants but carries no data
+    if n and len(b) == 20 and b[0] == 0xAA and b[2] != 0: n = 0   # an error reply without its data (frame_len)
     data = b[18:18 + n] if len(b) >= 20 + n else b''
     if len(b) >= 20 + n:
         got = struct.unpack_from('<H', b, 18 + n)[0]; want = (0x5555 + sum(b[2:18 + n])) & 0xFFFF
@@ -176,9 +225,10 @@ def split_frames(b):
     while True:
         j = min([x for x in (b.find(b'\x55\xAA', i), b.find(b'\xAA\x55', i)) if x >= 0], default=-1)
         if j < 0 or len(b) - j < 20: break
-        n = frame_data_len(b[j:j + 20])
+        L = frame_len(b, j)
+        n = (L or 20 + frame_data_len(b[j:j + 20])) - 20
         fr = b[j:j + 20 + n]
-        if len(fr) == 20 + n and struct.unpack_from('<H', fr, 18 + n)[0] == (0x5555 + sum(fr[2:18 + n])) & 0xFFFF:
+        if L and _sum_at(b, j, n):
             if j > last: out.append((False, b[last:j]))
             out.append((True, fr)); i = last = j + 20 + n
         else:
@@ -237,7 +287,9 @@ def _open_file(now):
     path, k = base + '_%d.nwl' % os.getpid(), 1
     while os.path.exists(path) or os.path.exists(path + '.gz'):   # a rotation within the same second: never the file being gzipped
         k += 1; path = base + '~%02d_%d.nwl' % (k, os.getpid())                  # (sorts after the first: names stay in time order)
-    _st.update(fh=open(path, 'a', encoding='utf-8', newline='\n'), file=path, bytes=0, day=day)
+    # backslashreplace: half a surrogate pair in a text (a name out of a broken reply) is written as its \uXXXX, valid JSON
+    # (it raised, and every record after it was held back with it)
+    _st.update(fh=open(path, 'a', encoding='utf-8', errors='backslashreplace', newline='\n'), file=path, bytes=0, day=day)
 
 
 def _gzip_later(path):
@@ -468,7 +520,7 @@ def body_bytes(b):
     return (b.get('text') or '').encode('utf-8')
 
 
-SECRET_HEADERS = ('authorization', 'token', 'cookie', 'set-cookie', 'x-auth-token', 'password', 'proxy-authorization')
+SECRET_HEADERS = ('authorization', 'token', 'cookie', 'set-cookie', 'x-auth-token', 'password', 'proxy-authorization', 'sec-websocket-protocol')   # the last: some pages carry their token there
 
 
 def headers_of(h):
@@ -647,18 +699,25 @@ def to_pcap(records):
     reassembles them), HTTP with its recorded headers and whole bodies (side files read back), notes longer than a packet
     as numbered parts. USB wrapper blocks (kind usb) are notes, not stream bytes."""
     me, hosts, out = b'\x0a\x63\x00\x01', {}, [struct.pack('<IHHiIII', 0xA1B2C3D4, 2, 4, 0, 0, 262144, 1)]
-    streams, nextport, SEG = {}, [50000], 16000
+    streams, nextport, linkports, SEG = {}, [50000], set(), 16000
+
+    def newport():
+        """The next made-up local port. After 65535 the HTTP calls go round again from 20000 (a port used twice goes on as the
+        same connection: its sequence numbers continue), never on a link's own port."""
+        while nextport[0] in linkports: nextport[0] = nextport[0] + 1 if nextport[0] < 65535 else 20000
+        p = nextport[0]; nextport[0] = p + 1 if p < 65535 else 20000
+        return p
 
     def tcp(t, sp, dp, src, dst, key, payload):
         for i in range(0, max(len(payload), 1), SEG):
             part = payload[i:i + SEG]
-            seq = streams.get(key, 1000); streams[key] = seq + len(part)
+            seq = streams.get(key, 1000); streams[key] = (seq + len(part)) & 0xFFFFFFFF
             ack = streams.get(key[::-1] if isinstance(key, tuple) else key, 1000)
             hdr = struct.pack('!HHIIBBHHH', sp, dp, seq, ack, 5 << 4, 0x18, 65535, 0, 0)
             out.append(_pkt(t, src, dst, 6, hdr + part))
 
     def note(t, k, r):
-        txt = ('OpenNova %s: ' % k + json.dumps({x: y for x, y in r.items() if x not in ('seq', 't', 'kind')}, ensure_ascii=False, default=str)).encode('utf-8')
+        txt = ('OpenNova %s: ' % k + json.dumps({x: y for x, y in r.items() if x not in ('seq', 't', 'kind')}, ensure_ascii=False, default=str)).encode('utf-8', 'backslashreplace')
         parts = [txt[i:i + 1400] for i in range(0, len(txt), 1400)] or [b'']
         for i, p in enumerate(parts):
             if len(parts) > 1: p = ('OpenNova part %d/%d: ' % (i + 1, len(parts))).encode() + p if i else p + (' [part 1/%d]' % len(parts)).encode()
@@ -687,7 +746,7 @@ def to_pcap(records):
                 if r['link'] not in hosts: note(t, 'link', {'link': r['link'], 'shown as': '%s:5200' % socket.inet_ntoa(_ip4(r['link'], hosts))})
                 host, port = r['link'], '5200'
             ip, port = _ip4(host, hosts), int(port or 0)
-            if r['link'] not in streams: streams[r['link']] = nextport[0]; nextport[0] += 1
+            if r['link'] not in streams: streams[r['link']] = newport(); linkports.add(streams[r['link']])
             lp = streams[r['link']]
             data = bytes.fromhex(r['hex'])
             if k == 'tg' and r.get('dir') == 'tx': tcp(t, lp, port, me, ip, (lp, port), data)
@@ -695,7 +754,7 @@ def to_pcap(records):
         elif k == 'http':
             host = r.get('link') or '0.0.0.0:80'
             h, _, port = host.rpartition(':') if ':' in host else (host, '', '80')
-            ip, port, lp = _ip4(h, hosts), int(port or 80), nextport[0]; nextport[0] += 1
+            ip, port, lp = _ip4(h, hosts), int(port or 80), newport()
             path = '/' + r['url'].split('/', 3)[3] if r['url'].count('/') >= 3 else r['url']
             rb = body_bytes(full(r, 'req'))
             req = ('%s %s HTTP/1.1\r\n%sContent-Length: %d\r\n\r\n' % (r['method'], path, hdrs(full(r, 'reqh'), {'Host': host, 'Content-Type': 'application/json'}), len(rb))).encode('utf-8', 'replace') + rb
@@ -754,11 +813,33 @@ def _packets(buf):
         o += blen
 
 
+SNAP_IP = b'\xAA\xAA\x03\x00\x00\x00\x08\x00'   # LLC / SNAP + EtherType IPv4 (802.11 data)
+
+
+def _raw_ip4(p):
+    """p is an IPv4 packet itself (no link header): version 4, a sane header and total length."""
+    return len(p) >= 20 and p[0] >> 4 == 4 and (p[0] & 15) >= 5 and 20 <= struct.unpack_from('!H', p, 2)[0] <= len(p) and p[9] in (1, 2, 6, 17)
+
+
+def _wifi_ip(p):
+    """An 802.11 data frame (header 24 B, +2 QoS, +6 with four addresses) with LLC / SNAP -> its IPv4 packet, else None."""
+    if len(p) < 32 or p[0] & 0x0C != 0x08: return None
+    hl = 24 + (2 if p[0] & 0x80 else 0) + (6 if p[1] & 0x03 == 3 else 0)
+    return p[hl + 8:] if p[hl:hl + 8] == SNAP_IP else None
+
+
 def _ip_of(lt, p):
     if lt == 1:   # Ethernet (+ VLAN tags)
         o, et = 14, struct.unpack_from('!H', p, 12)[0] if len(p) >= 14 else 0
         while et in (0x8100, 0x88A8) and len(p) >= o + 4: et = struct.unpack_from('!H', p, o + 2)[0]; o += 4
-        return p[o:] if et == 0x0800 else None
+        if et == 0x0800: return p[o:]
+        if et in (0x86DD, 0x0806, 0x8100, 0x88A8): return None
+        # Windows' pktmon on Wi-Fi (tester PC 2026-12-18): its pcapng says Ethernet, but the packets are 802.11 data frames
+        # (LLC / SNAP), and some (another component) are bare IPv4 without a link header; both were skipped as "not IPv4"
+        if _raw_ip4(p): return p
+        return _wifi_ip(p)
+    if lt == 105: return _wifi_ip(p)                                                          # 802.11
+    if lt == 127 and len(p) >= 4: return _wifi_ip(p[struct.unpack_from('<H', p, 2)[0]:])      # radiotap + 802.11
     if lt in (0, 108): return p[4:] if len(p) > 4 and p[4] >> 4 == 4 else None      # BSD loopback (macOS lo0)
     if lt == 113: return p[16:] if struct.unpack_from('!H', p, 14)[0] == 0x0800 else None   # Linux cooked
     if lt == 276: return p[20:] if struct.unpack_from('!H', p, 0)[0] == 0x0800 else None    # Linux cooked v2
@@ -788,6 +869,39 @@ def _cap_scrub(t):
         return t
 
 
+AHEAD_N, AHEAD_S = 64, 0.5   # out-of-order TCP segments of a capture: how many / how long to wait for the missing one
+
+
+WS_MAX = 256 << 20            # a WebSocket frame longer than this: not a frame's header
+
+
+def _ws_head(b, i=0):
+    """The WebSocket frame header at b[i] -> (opcode, payload bytes, header bytes with the mask); None: more bytes needed;
+    False: not a frame (reserved bits / opcodes, a long control frame, an absurd length)."""
+    if len(b) - i < 2: return None
+    op, n, o = b[i] & 0x0F, b[i + 1] & 0x7F, 2
+    if b[i] & 0x30 or op not in (0, 1, 2, 8, 9, 10) or op >= 8 and n > 125: return False
+    if n == 126:
+        if len(b) - i < 4: return None
+        n = struct.unpack_from('>H', b, i + 2)[0]; o = 4
+    elif n == 127:
+        if len(b) - i < 10: return None
+        n = struct.unpack_from('>Q', b, i + 2)[0]; o = 10
+    if n > WS_MAX: return False
+    if b[i + 1] & 0x80: o += 4
+    return (op, n, o) if len(b) - i >= o else None
+
+
+def _ws_whole(b):
+    """A segment made of whole WebSocket frames, first byte to last: where reading may go on after a gap."""
+    i = 0
+    while i < len(b):
+        x = _ws_head(b, i)
+        if not x: return False
+        i += x[1] + x[2]
+    return i == len(b) and i > 0
+
+
 class _CapHttp:
     """HTTP/1.1 out of a capture's TCP streams (from_capture), recorded the way vendortap.HttpSide records a relayed one:
     per connection the requests wait in order for their answers; one 'http' record per request with both bodies, status,
@@ -804,9 +918,20 @@ class _CapHttp:
     def _conn(self, a, b):
         return self.conns.setdefault(frozenset((a, b)), {'q': collections.deque(), 'ws': False, 'srv': None})
 
-    @staticmethod
-    def gap(f):
-        if f.get('h'): f['h'].update(buf=b'', msg=None)
+    def gap(self, f, missing=0):
+        """Bytes the capture doesn't have. Inside a body of known length that goes on after them: the hole is counted, so
+        the connection stays in step (the message is marked incomplete). Otherwise the half-read message is recorded as
+        far as it goes and nothing is read until a segment starts a message again (2026-12-17: the rest of the body was
+        taken for new messages, and every later answer on that connection was lost)."""
+        h = f.get('h')
+        if not h: return
+        m, c = h['msg'], self._conn(h['src'], h['dst']); h['buf'] = b''
+        if c['ws']: h['lost'] = True; return                  # from the next segment that is whole WebSocket frames on
+        c['gap'] = True
+        if m is not None and isinstance(m['len'], int) and m['n'] + missing < m['len']:
+            m['n'] += missing; m['hole'] = True; return
+        h['msg'] = None; h['lost'] = True
+        if m is not None: self._done(c, m, h['src'], h['dst'], incomplete=True)
 
     def feed(self, f, src, dst, data, t):
         h = f.get('h')
@@ -818,9 +943,12 @@ class _CapHttp:
                 return
             h = f['h'] = {'buf': b'', 'msg': None, 'src': src, 'dst': dst, 't': t}
             self.streams.append(h)
+        c = self._conn(src, dst)
+        if h.get('lost'):                                     # after a gap: from the next message on
+            if not (_ws_whole(data) if c['ws'] else data.startswith(HTTP_STARTS)): return
+            h['lost'] = False
         if not h['buf'] and h['msg'] is None: h['t0'] = t     # a message starts in this segment: its time (ms from first bytes)
         h['buf'] += data; h['t'] = t
-        c = self._conn(src, dst)
         while True:
             if c['ws']:
                 self._ws(h, c); return
@@ -871,11 +999,13 @@ class _CapHttp:
                 take = min(len(h['buf']), m['len'] - m['n']); m['body'].append(h['buf'][:take]); m['n'] += take; h['buf'] = h['buf'][take:]
                 if m['n'] < m['len']: return
             h['msg'] = None; h['t0'] = t                    # the next message (if any) starts in this segment
-            self._done(c, m, src, dst)
+            self._done(c, m, src, dst, incomplete=bool(m.get('hole')))
 
     def _done(self, c, m, src, dst, incomplete=False):
         body = b''.join(m['body'])
         if not m['resp']:
+            while c.get('gap') and c['q']:                    # a browser asks one thing at a time on a connection: the answer to the one before was in the gap
+                q = c['q'].popleft(); self._rec(q, None, b'', cli=q['cli'], srv=q['srv'], error='its answer is missing from the capture')
             c['q'].append(dict(m, raw=body, cli=src, srv=dst, incomplete=incomplete)); return
         q = c['q'].popleft() if c['q'] else None
         self._rec(q, m, body, cli=dst, srv=src, incomplete=incomplete)
@@ -905,22 +1035,16 @@ class _CapHttp:
         self.out.append(r)
 
     def _ws(self, h, c):
+        if not isinstance(h['buf'], bytearray): h['buf'] = bytearray(h['buf'])   # grows in place: a message of many segments isn't copied at each
         b = h['buf']
         while len(b) >= 2:
-            op, n, o = b[0] & 0x0F, b[1] & 0x7F, 2
-            if n == 126:
-                if len(b) < 4: break
-                n = struct.unpack_from('>H', b, 2)[0]; o = 4
-            elif n == 127:
-                if len(b) < 10: break
-                n = struct.unpack_from('>Q', b, 2)[0]; o = 10
-            mask = b''
-            if b[1] & 0x80:
-                if len(b) < o + 4: break
-                mask = b[o:o + 4]; o += 4
+            x = _ws_head(b)
+            if x is None: break
+            if x is False: h['buf'] = b''; h['lost'] = True; return   # not a frame: out of step
+            op, n, o = x
             if len(b) < o + n: break
-            pl = b[o:o + n]; b = b[o + n:]
-            if mask: pl = bytes(x ^ mask[i % 4] for i, x in enumerate(pl))
+            pl = bytes(b[o:o + n]); mask = bytes(b[o - 4:o]) if b[1] & 0x80 else b''; del b[:o + n]
+            if mask and pl: pl = (int.from_bytes(pl, 'little') ^ int.from_bytes((mask * (n // 4 + 1))[:n], 'little')).to_bytes(n, 'little')
             srv = c['srv'] or h['dst']
             r = {'seq': len(self.out) + 1, 't': h['t'], 'kind': 'ws', 'link': '%s:%d' % srv, 'dir': 'rx' if h['src'] == srv else 'tx',
                  'op': op, 'n': len(pl), 'imported': True}
@@ -931,19 +1055,25 @@ class _CapHttp:
                 if op == 1 and 'text' in bb: r['text'] = bb['text']
                 if op != 1 or 'text' not in bb or bb.get('file'): r['data'] = bb
             self.out.append(r)
-        h['buf'] = b
+
+    def end_stream(self, h):
+        """One direction is over: an answer that ran to the close, a half-read message."""
+        m = h['msg'] if h else None
+        if m is None: return
+        h['msg'] = None
+        self._done(self._conn(h['src'], h['dst']), m, h['src'], h['dst'], incomplete=m['len'] is not None)
+
+    def end_conn(self, ck):
+        """A connection (frozenset of its two ends) is over: its unanswered requests."""
+        c = self.conns.pop(ck, None)
+        while c and c['q']:
+            q = c['q'].popleft()
+            self._rec(q, None, b'', cli=q['cli'], srv=q['srv'], error='no answer in the capture')
 
     def finish(self):
         """The end of the capture: an answer that ran to the close, a half-read message and unanswered requests too."""
-        for h in self.streams:
-            m = h['msg']
-            if m is None: continue
-            h['msg'] = None
-            self._done(self._conn(h['src'], h['dst']), m, h['src'], h['dst'], incomplete=m['len'] is not None)
-        for c in self.conns.values():
-            while c['q']:
-                q = c['q'].popleft()
-                self._rec(q, None, b'', cli=q['cli'], srv=q['srv'], error='no answer in the capture')
+        for h in self.streams: self.end_stream(h)
+        for ck in list(self.conns): self.end_conn(ck)
 
 
 def from_capture(buf):
@@ -963,6 +1093,79 @@ def from_capture(buf):
         if x is None: x = d[k] = {'t0': t, 't1': t, 'a': a, 'b': b, 'packets': 0, 'bytes': 0, 'first': data[:64].hex()}
         x['t1'] = t; x['packets'] += 1; x['bytes'] += len(data)
         if not x['first'] and data: x['first'] = data[:64].hex()
+
+    def tcp_data(key, f, seq, data, t):
+        """The next bytes of one TCP direction, in order -> NovaStar frames and HTTP."""
+        src, sp, dst, dp = key
+        f['next'], f['t'] = (seq + len(data)) & 0xFFFFFFFF, t
+        if (sp in WEB_PORTS or dp in WEB_PORTS) and sp not in PROC_PORTS and dp not in PROC_PORTS:
+            f['buf'] = b''; web.feed(f, (src, sp), (dst, dp), data, t); return
+        f['buf'] += data
+        tg_frames(key, f, t)
+        web.feed(f, (src, sp), (dst, dp), data, t)
+
+    def tg_frames(key, f, t, final=False):
+        """The NovaStar frames in f['buf'], what isn't whole yet stays there. final: nothing more comes (a gap, a new
+        connection, the end). A header may be other bytes that look like one (the capture joined in the middle of a frame):
+        with a good frame inside what it claims, reading goes on at that one. A frame with a wrong checksum and none inside
+        is reported as it is (BAD CHECKSUM)."""
+        src, sp, dst, dp = key
+        b = f['buf']
+        while True:
+            i = _header_at(b, 0)
+            if i < 0 or len(b) - i < 20: break
+            n = frame_data_len(b[i:i + 20])
+            if n > 65000 or b[i + 4:i + 5] not in (b'\xFE', b'\x00') and b[i] == 0x55: b = b[i + 1:]; continue
+            L = frame_len(b, i)
+            if L is None or not _sum_at(b, i, L - 20):
+                j = good_after(b, i)
+                if j >= 0 and (L is None or j < i + L): i = j; L = frame_len(b, i)
+                elif L is None or not final and _part_in(b, i, i + L): break
+            n = L - 20
+            fr, skipped = b[i:i + 20 + n], b[:i]; b = b[i + 20 + n:]
+            ck = frozenset(((src, sp), (dst, dp)))
+            if skipped and ck in proc:                     # bytes between frames on a NovaStar stream
+                out.append({'seq': len(out) + 1, 't': t, 'kind': 'junk', 'link': '%s:%d' % proc[ck], 'hex': skipped.hex(), 'n': len(skipped)})
+            if ck not in proc:
+                proc[ck] = (src, sp) if sp in PROC_PORTS and dp not in PROC_PORTS else (dst, dp) if dp in PROC_PORTS and sp not in PROC_PORTS \
+                    else (dst, dp) if fr[0] == 0x55 else (src, sp)
+            from_proc = proc[ck] == (src, sp)
+            link = '%s:%d' % proc[ck]; cli = '%s:%d' % ((dst, dp) if from_proc else (src, sp))   # cli: the program's side (netcap names it)
+            if fr[0] == 0x55 and from_proc:                # our request coming back
+                r = dict(_echo_rec(link, fr, sent.get(link, ())), seq=len(out) + 1, t=t, kind='echo', cli=cli)
+                out.append(r); continue
+            p = decode(fr); r = {'seq': len(out) + 1, 't': t, 'kind': 'tg', 'link': link, 'dir': 'rx' if from_proc else 'tx', 'hex': fr.hex(), 'cli': cli}
+            if p: r['d'] = p[0]; r['sum'] = summary(*p)
+            if not from_proc: sent.setdefault(link, collections.deque(maxlen=SENT_KEEP)).append((r['seq'], fr))
+            out.append(r)
+        f['buf'] = b[-65536:] if len(b) > 65536 else b
+
+    def over(key, t):
+        """One direction of a connection whose ports a new one takes: what was still waiting is read, then forgotten."""
+        f = flows.get(key)
+        if not f: return False
+        if f['ahead']: drain(key, f, t, force=True)
+        tg_frames(key, f, t, final=True); web.end_stream(f.get('h')); del flows[key]
+        return True
+
+    def behind(f, seq, data):
+        """Old / overlapping (a retransmission): only the new part, (seq, b'') when there is none."""
+        skip = (f['next'] - seq) & 0xFFFFFFFF
+        return (f['next'], data[skip:]) if 0 < skip < 0x80000000 else (seq, data)
+
+    def drain(key, f, t, force=False):
+        """Segments that came before the ones in front of them: taken once those are here; when they never come (AHEAD_N
+        waiting, AHEAD_S s, the end of the capture) a gap is noted and reading goes on after it."""
+        ah = f['ahead']
+        while ah:
+            seq = min(ah, key=lambda s: ((s - f['next'] + 0x80000000) & 0xFFFFFFFF))
+            d = (seq - f['next']) & 0xFFFFFFFF
+            if 0 < d < 0x80000000:
+                if not force and len(ah) < AHEAD_N and t - min(x[0] for x in ah.values()) < AHEAD_S: return
+                out.append({'seq': len(out) + 1, 't': ah[seq][0], 'kind': 'err', 'link': '%s:%d' % key[2:], 'error': 'capture gap: %d bytes missing' % d})
+                tg_frames(key, f, ah[seq][0], final=True); f['buf'] = b''; web.gap(f, d); f['next'] = seq
+            t1, b = ah.pop(seq); s1, b = behind(f, seq, b)
+            if b: tcp_data(key, f, s1, b, t1)
 
     for t, lt, p in _packets(buf):
         ip = _ip_of(lt, p)
@@ -995,44 +1198,32 @@ def from_capture(buf):
             if proto != 6: tally(other, ('ip%d' % proto, frozenset((src, dst))), t, src, dst, bytes(l4))
             continue
         sp, dp, seq = struct.unpack_from('!HHI', l4, 0); off = (l4[12] >> 4) * 4; data = l4[off:]
+        if l4[13] & 2:                                   # SYN: a new connection, maybe on ports used before (its numbers start anew)
+            key, back = (src, sp, dst, dp), (dst, dp, src, sp)
+            f, o = flows.get(key), flows.get(back)
+            if not f or f.get('isn') != seq:             # (the same one again: a retransmission, a second adapter)
+                mine = o and l4[13] & 0x10 and o.get('isn') == (struct.unpack_from('!I', l4, 8)[0] - 1) & 0xFFFFFFFF   # SYN-ACK to the SYN before
+                old = over(back, t) if o and not mine else False
+                if over(key, t) or old: web.end_conn(frozenset((key[:2], key[2:])))
+                flows[key] = {'next': (seq + 1) & 0xFFFFFFFF, 'buf': b'', 't': t, 'ahead': {}, 'isn': seq}
+            seq = (seq + 1) & 0xFFFFFFFF
         if not data: continue
         tally(tcp, frozenset(((src, sp), (dst, dp))), t, '%s:%d' % (src, sp), '%s:%d' % (dst, dp), data)
-        key = (src, sp, dst, dp); f = flows.setdefault(key, {'next': None, 'buf': b'', 't': t})
+        key = (src, sp, dst, dp); f = flows.setdefault(key, {'next': None, 'buf': b'', 't': t, 'ahead': {}})
+        o = flows.get((dst, dp, src, sp))
+        if o and o['ahead']: drain((dst, dp, src, sp), o, t)   # the other direction first: an answer lost there is known before the next request is read
         if f['next'] is not None:
-            d = (seq - f['next']) & 0xFFFFFFFF
-            if d >= 0x80000000:                      # old / overlapping (retransmission): keep only the new part
-                skip = (f['next'] - seq) & 0xFFFFFFFF
-                if skip >= len(data): continue
-                data = data[skip:]; seq = f['next']
-            elif d:
-                out.append({'seq': len(out) + 1, 't': t, 'kind': 'err', 'link': '%s:%d' % (dst, dp), 'error': 'capture gap: %d bytes missing' % d})
-                f['buf'] = b''; web.gap(f)
-        f['next'] = (seq + len(data)) & 0xFFFFFFFF; f['buf'] += data
-        b = f['buf']
-        while True:
-            i = min([x for x in (b.find(b'\x55\xAA'), b.find(b'\xAA\x55')) if x >= 0], default=-1)
-            if i < 0 or len(b) - i < 20: break
-            n = frame_data_len(b[i:i + 20])
-            if n > 65000 or b[i + 4:i + 5] not in (b'\xFE', b'\x00') and b[i] == 0x55: b = b[i + 1:]; continue
-            if len(b) - i < 20 + n: break
-            fr, skipped = b[i:i + 20 + n], b[:i]; b = b[i + 20 + n:]
-            ck = frozenset(((src, sp), (dst, dp)))
-            if skipped and ck in proc:                     # bytes between frames on a NovaStar stream
-                out.append({'seq': len(out) + 1, 't': t, 'kind': 'junk', 'link': '%s:%d' % proc[ck], 'hex': skipped.hex(), 'n': len(skipped)})
-            if ck not in proc:
-                proc[ck] = (src, sp) if sp in PROC_PORTS and dp not in PROC_PORTS else (dst, dp) if dp in PROC_PORTS and sp not in PROC_PORTS \
-                    else (dst, dp) if fr[0] == 0x55 else (src, sp)
-            from_proc = proc[ck] == (src, sp)
-            link = '%s:%d' % proc[ck]; cli = '%s:%d' % ((dst, dp) if from_proc else (src, sp))   # cli: the program's side (netcap names it)
-            if fr[0] == 0x55 and from_proc:                # our request coming back
-                r = dict(_echo_rec(link, fr, sent.get(link, ())), seq=len(out) + 1, t=t, kind='echo', cli=cli)
-                out.append(r); continue
-            p = decode(fr); r = {'seq': len(out) + 1, 't': t, 'kind': 'tg', 'link': link, 'dir': 'rx' if from_proc else 'tx', 'hex': fr.hex(), 'cli': cli}
-            if p: r['d'] = p[0]; r['sum'] = summary(*p)
-            if not from_proc: sent.setdefault(link, collections.deque(maxlen=SENT_KEEP)).append((r['seq'], fr))
-            out.append(r)
-        f['buf'] = b[-65536:] if len(b) > 65536 else b
-        web.feed(f, (src, sp), (dst, dp), data, t)
+            drain(key, f, t)                             # what waited too long
+            seq, data = behind(f, seq, data)
+            if not data: continue
+            if seq != f['next']:                         # something before it is missing: it may still come (packets overtake each other)
+                if len(f['ahead'].get(seq, (0, b''))[1]) < len(data): f['ahead'][seq] = (t, data)
+                drain(key, f, t); continue
+        tcp_data(key, f, seq, data, t)
+        if f['ahead']: drain(key, f, t)
+    for key, f in flows.items():
+        if f['ahead']: drain(key, f, 0, force=True)
+        tg_frames(key, f, f['t'], final=True)
     web.finish()
     http = {frozenset(((x['src']), (x['dst']))) for x in web.streams}
     for ck, x in tcp.items():   # TCP that was neither NovaStar frames nor HTTP (FTP, another binary protocol, TLS …)

@@ -37,13 +37,15 @@ f.onload = function () {
     w.saveLocal = function () {}; w.schedulePush = function () {}; w.liveApplySchedule = function () {};
     w.toast = function () {};
     // no network search from this frame (app-online.js): no Add processor / background search, no read-back, no H web
+    w._rbAuto = w.rbAuto;   // the real one, for rbAutoTest
     w.olSearch = function () {}; w.rbAuto = function () {}; w.olWebRefresh = function () {}; w.hw.bgAt = Date.now() + 1e9;
     // projects here without a workspace count as offline: no automatic simulated processors (offline_test.html checks those)
     w.simEnsure = function () {};
     // the kept monitor errors stay in this frame (not sent to / read from the server's list); background readings don't latch
     realMark = w.hltErrMark; w.hltErrMark = function () {}; w.hltErrLoad = function () { return Promise.resolve(); };
     run(w);
-    (function done(n) { if (pending && n < 50) return setTimeout(function () { done(n + 1); }, 100);
+    (function done(n) { if (pending && n < 600) return setTimeout(function () { done(n + 1); }, 100);
+    if (pending) row(false, pending + ' async check(s) never finished');
     document.getElementById('sum').innerHTML = '<p class="r' + (fails ? ' fail' : '') + '">' + (fails ? fails + ' failed, ' + passes + ' passed' : 'All passed (' + passes + ')') + '</p>';
     document.title = (fails ? 'FAIL ' : 'PASS ') + 'app checks'; })(0);
   })();
@@ -604,7 +606,7 @@ function run(w) {
       return w.olTarget(x).inp === d || 'not shown as in the project';
     } finally { w.replaceProject(w.ensureLct(w.newProject())); w.pullProject = keepPull; }
   });
-  t('online: one H over two links = one processor; the web API names the chassis; else the smallest H (“H2 2”)', function () {
+  t('online: one H over two links = one processor; the web API names the chassis; else the smallest H, named “H series” until H login reads it', function () {
     var keepPull = w.pullProject; w.pullProject = function () {};
     try {
       w.replaceProject(w.ensureLct(w.newProject()));
@@ -613,7 +615,14 @@ function run(w) {
         { kind: 'lct', ip: '192.0.2.12', port: 5201, senders: [0x7B46], modelId: 0x7B46, deviceName: 'H 16-port (RJ45)', SN: '' }];
       f.forEach(function (x) { w.olAdd(x); });
       var got = P().devices.map(function (d) { return d.name + '/' + d.model + '/' + w.cardsOfDevice(d).map(function (i) { return P().processors[i].type; }).join('+') + '@' + d.hw.port; }).join(' ');
-      return got === 'H2/h2/h16+h16@5201+5202 H5/h5/h20@5202 H2 2/h2/h16@5201' && w.cardName(0) === 'Sending card 1' || got + ' / ' + w.cardName(0);
+      if (got !== 'H series/h2/h16+h16@5201+5202 H5/h5/h20@5202 H series 2/h2/h16@5201' || w.cardName(0) !== 'Sending card 1') return got + ' / ' + w.cardName(0);
+      var g = P().devices.map(function (d) { return !!d.modelGuess; }).join(',');
+      if (g !== 'true,false,true') return 'guess flags ' + g;
+      var a = P().devices[0], c = P().devices[2];   // H login reads the chassis: right guess (H2) = its real name; wrong guess = that model
+      a.hw.web = { modelId: 29965, ledCards: [] }; w.olChassis(a);
+      c.hw.web = { modelId: 29963, ledCards: [] }; w.olChassis(c);
+      var got2 = [a, c].map(function (d) { return d.name + '/' + d.model + '/' + !!d.modelGuess; }).join(' ');
+      return got2 === 'H2/h2/false H5 2/h5/false' || got2;
     } finally { w.replaceProject(w.ensureLct(w.newProject())); w.pullProject = keepPull; }
   });
   t('online: Unico by serial number; an unlinked processor of that model (designed offline) is linked, not duplicated', function () {
@@ -720,9 +729,11 @@ function run(w) {
   pending++;   // the Screen Settings read check (own project + helper stub) runs right after Send backup, reserved now
   sendBackupTest(screenReadTest);
   heldErrorsTest();
+  rbAutoTest();
   heldSyncTest();
   alphaTest();
   actionIdTest();
+  auditTest();
   errPromptTest();
   heatTest();
   pipeTest();
@@ -1291,27 +1302,101 @@ function alphaTest() {
       }).catch(function (e) { fin(false, 'alpha read-only threw ' + e.message); });
     } catch (e) { fin(false, 'alpha read-only threw ' + e.message); }
   });
-  // Report a problem: the GitHub issue link only once version.json says the repository is public (a 404 before); the
-  // files the size cap left out are counted. The helper is a stand-in: nothing is made or sent.
+  // Report a problem: the GitHub issue link only once version.json says the repository is public (a 404 before). Reports
+  // are always whole since alpha.9: nothing is left out, so nothing says so. The helper is a stand-in: nothing is made or sent.
   atEnd(function (done) {
     var keep = { st: w.alpha.st, post: w.alphaPost, gather: w.supGather }, seen = [];
     var fin = function (ok, text) { w.alpha.st = keep.st; w.alphaPost = keep.post; w.supGather = keep.gather; w.alphaDlgClose(); row(ok, text); done(); };
     var once = function (pub) {
       w.alpha.st = { ok: true, alpha: true, readOnly: true, version: 't', build: 't', unlock: null, reportContact: 'reports@example.invalid', repoPublic: pub, policy: keep.st && keep.st.policy };
       w.supGather = function () { return Promise.resolve({ files: [], reads: {} }); };
-      w.alphaPost = function (p) { return Promise.resolve(p === '/api/hw/report' ? { ok: true, name: 'OpenNova-report-t.zip', path: '/x/OpenNova-report-t.zip', bytes: 2048, files: 9, leftOut: 3 } : { ok: true }); };
+      w.alphaPost = function (p) { return Promise.resolve(p === '/api/hw/report' ? { ok: true, name: 'OpenNova-report-t.zip', path: '/x/OpenNova-report-t.zip', bytes: 2048, files: 9, leftOut: 0, whole: true } : { ok: true }); };
       w.alphaReportOpen(); w.alphaReportGo();
       return new Promise(function (ok) { setTimeout(ok, 150); }).then(function () {
         var d = w.document, body = d.getElementById('alBody').textContent;
-        seen.push({ gh: !!d.getElementById('rpGh'), left: /3 older files left out/.test(body), to: /reports@example\.invalid/.test(body) });
+        seen.push({ gh: !!d.getElementById('rpGh'), left: /left out/.test(body), to: /reports@example\.invalid/.test(body) });
         w.alphaDlgClose();
       });
     };
     try {
       once(false).then(function () { return once(true); }).then(function () {
-        fin(!seen[0].gh && seen[1].gh && seen[0].left && seen[0].to, 'Report a problem: no GitHub link while the repository is private, the link once it is public; "3 older files left out" said; the contact kept ' + JSON.stringify(seen));
+        fin(!seen[0].gh && seen[1].gh && !seen[0].left && seen[0].to, 'Report a problem: no GitHub link while the repository is private, the link once it is public; a whole report; the contact kept ' + JSON.stringify(seen));
       }).catch(function (e) { fin(false, 'report dialog threw ' + e.message); });
     } catch (e) { fin(false, 'report dialog threw ' + e.message); }
+  });
+}
+// Found by the 2026-12-21 audit; each was wrong before.
+function auditTest() {
+  var w = f.contentWindow, d = w.document;
+  atEnd(function (done) {
+    var keep = {}, names = ['pullProject', 'scrLive', 'renderScreenTab', 'toast', 'dispTargets', 'DISP_IDENT_MS', 'hwMarkUnsaved', 'scrDevices', 'hwBegin', 'hwEnd', 'commit'];
+    names.forEach(function (n) { keep[n] = w[n]; });
+    var of = w.DRV.of, st = w.alpha.st, helper = w.hw.helper;
+    var fin = function () { names.forEach(function (n) { w[n] = keep[n]; }); w.DRV.of = of; w.alpha.st = st; w.hw.helper = helper; w.disp.mode = 'normal'; w.disp.pattern = null; w.srv.down = false; w.renderDisplayBar(); w.replaceProject(w.ensureLct(w.newProject())); done(); };
+    var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+    try {
+      w.alpha.st = null; w.pullProject = function () {}; w.toast = function () {};
+      w.replaceProject(w.ensureLct(w.newProject()));
+      var a = w.addProcessor('mctrl4k'), b = w.addProcessor('vx1000pro');
+      a.hw = { kind: 'lct', host: '192.0.2.1', port: 5200, live: false }; b.hw = { kind: 'unico', host: '192.0.2.2', port: 80, live: false };
+      var ca = w.cardsOfDevice(a)[0], cb = w.cardsOfDevice(b)[0];
+
+      // an emptied number box sends nothing (it sent 0 %: a black wall)
+      var sent = []; w.scrLive = function (k, v) { sent.push(k + '=' + v); };
+      var box = d.createElement('input'); box.type = 'number'; box.dataset.k = 'brightness'; d.getElementById('scForm').appendChild(box);
+      box.value = ''; box.dispatchEvent(new w.Event('change', { bubbles: true }));
+      row(!sent.length, 'Brightness box emptied: nothing is sent (' + sent.join() + ')');
+      box.remove(); w.scrLive = keep.scrLive;
+
+      // a blackout that reached one of two processors is on: the next press is Normal; Normal counts once all did it
+      var calls = [], fail = { b: true };
+      var stub = w.DRV.of = function (x) { return { display: function (y, m) { calls.push(m); return Promise.resolve({ ok: !(x === b && fail.b), error: 'timeout' }); }, pattern: function (y, m) { calls.push(m); return Promise.resolve({ ok: true }); },
+        monitor: function () { return Promise.resolve({ ok: false, busy: true, error: 'NovaLCT is connected — Open Nova leaves it alone' }); },
+        screenSet: function (y, k) { calls.push(k); return Promise.resolve({ ok: k !== 'gamut', error: 'no answer' }); } }; };
+      var by = {}; by[a.id] = []; by[b.id] = [];
+      w.dispTargets = function () { return { by: by, text: 'whole wall' }; };
+      w.disp.mode = 'normal'; w.disp.pattern = null;
+      w.dispToggle('blackout').then(function () {
+        var on = w.disp.mode; calls.length = 0;
+        return w.dispToggle('blackout').then(function () { var still = w.disp.mode, went = calls.join(); fail.b = false; return w.dispNormal().then(function () {
+          row(on === 'blackout' && went === 'normal,normal' && still === 'blackout' && w.disp.mode === 'normal', 'Blackout on one of two processors: shown as on, pressed again sends Normal, off once every processor confirmed (' + [on, went, still, w.disp.mode].join(' / ') + ')');
+        }); });
+      }).then(function () {   // Identify's own "normal" must not end a blackout pressed meanwhile
+        w.DISP_IDENT_MS = 60; calls.length = 0;
+        var s = w.newScreen(0, 0); s.screenId = w.P.lct[0].id; s.cols = 2; s.rows = 1; s.wiring.sender = ca; s.wiring.port = 0; w.P.screens.push(s); w.DRV.of = of; w.commit(); w.renderAll(); w.DRV.of = stub;
+        w.dispIdentify(s, w.cellsOf(s)[0]);
+        return wait(10).then(function () { return w.dispSet('blackout'); }).then(function () { return wait(120); }).then(function () {
+          row(calls.indexOf('normal') < 0 && w.disp.mode === 'blackout', 'Identify, then Blackout: the end of Identify leaves the blackout on (' + calls.join() + ')'); w.disp.mode = 'normal';
+        });
+      }).then(function () {   // paused by NovaLCT = it answers: an older error goes
+        w.hlt.watch[a.id] = { err: 'timed out' };
+        return w.hltPoll(a).then(function () { var x = w.hlt.watch[a.id]; row(x.busy && !x.err, 'Paused by NovaLCT: an older “not answering” is cleared (' + JSON.stringify([x.busy, x.err]) + ')'); });
+      }).then(function () {   // Remove LUT: the gamut refused = the LUT is still on
+        w.hwMarkUnsaved = function () {}; w.hwBegin = function () { return true; }; w.hwEnd = function () {}; w.scrDevices = function () { return [{ d: a, ports: [] }]; };
+        w.P.lct[0].lut = { name: 't.cube', gamma: 2.8 }; w.ui.viewScreen = w.P.lct[0].id; calls.length = 0;
+        return w.lfRemove().then(function () { row(!!w.P.lct[0].lut && calls.join() === 'gamut', 'Remove LUT with the gamut refused: the LUT stays listed, the gamma isn’t sent (' + calls.join() + ')'); delete w.P.lct[0].lut; w.scrDevices = keep.scrDevices; });
+      }).then(function () {   // free topology: a gap in a port's rectangle is free for a click too
+        w.DRV.of = of;
+        var s = w.newScreen(0, 0), pn = { id: 'aud1', name: 't', w: 500, h: 500 }; w.P.panels.push(pn);
+        s.screenId = w.P.lct[0].id; s.panelId = pn.id; s.cols = 3; s.rows = 1; s.wiring.mode = 'manual'; w.P.screens.push(s); w.commit(); w.renderAll(); w.ui.mSender = cb; w.ui.mPort = 5;
+        var g = w.cellGeom(s), r1 = w.addToCurrentPort(s, g[0].k), r2 = w.addToCurrentPort(s, g[2].k), mode = w.loadModeOfCard(cb);
+        w.ui.mSender = ca; w.ui.mPort = 5; s.manual = {}; w.addToCurrentPort(s, g[0].k); var r3 = w.addToCurrentPort(s, g[2].k);
+        row(mode === 'area' && !r1 && !r2 && w.loadModeOfCard(ca) === 'rect' && /is full/.test(r3 || ''), 'Manual wiring counts a port as its processor does: a gap is free on a VX Pro, not on an MCTRL4K (' + [mode, r1, r2, r3].join(' / ') + ')');
+      }).then(function () {   // a value NovaLCT set minutes ago isn't taken after a reload
+        var f0 = w.fetch, got = 0, sfl = w.scrFromLive, ago = 300, at = 1; w.scrFromLive = function () { got++; }; w.hw.helper = true; w.hw.liveAt = {}; w.hlt.watch[a.id] = {};
+        w.fetch = function () { return Promise.resolve({ json: function () { return Promise.resolve({ ok: true, states: { '192.0.2.1': { at: at, ago: ago, brightness: 0.5 } } }); } }); };
+        w.hwLivePoll();
+        return wait(20).then(function () { var old = got; ago = 1; at = 2; w.hwLivePoll(); return wait(20).then(function () { w.fetch = f0; w.scrFromLive = sfl; row(!old && got === 1, 'NovaLCT’s values after a reload: an old one is left alone, a fresh one taken (' + old + ', ' + got + ')'); }); });
+      }).then(function () {   // closed cover: no key reaches the project behind it; Esc never closes a dialog whose × is refused
+        var hit = 0, h = function () { hit++; }; w.addEventListener('keydown', h, true);
+        w.srv.down = true; d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Delete', bubbles: true })); var under = hit;
+        w.srv.down = false; d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Shift', bubbles: true })); w.removeEventListener('keydown', h, true);
+        var sd = d.getElementById('svcDlg'); w.sv.busy = true; sd.hidden = false;
+        d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); var kept = !sd.hidden; w.sv.busy = false;
+        d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); var shut = sd.hidden; sd.hidden = true;
+        row(!under && hit === 1 && kept && shut, 'Closed cover takes the keys; Esc leaves a running service dialog, closes an idle one (' + [under, hit, kept, shut].join() + ')');
+      }).then(fin, function (e) { row(false, 'audit checks threw ' + (e && e.stack || e)); fin(); });
+    } catch (e) { row(false, 'audit checks threw ' + (e && e.stack || e)); fin(); }
   });
 }
 // App actions (app-log.js logAct): a user action's id goes with every helper call it makes, also from a step chained on
@@ -1428,6 +1513,42 @@ function heldSyncTest() {
 // Monitor: an error stays (listed, marked) after it ends, until the user's Clear (user 2026-10-11: "errors clear manually just
 // like in lct, VMP"); Clear writes 0x01000076 (NovaLCT protocol, via the helper stub) or, on Unico, counts on from the clear.
 // Runs after every other async check (they swap the project and stub DRV.post too).
+// The project follows each processor's stored layout and backup pairs by itself (user, 2026-12-30: "read layout should not be
+// needed … we should have auto update"); only a project changed here since it last matched asks with the bar.
+function rbAutoTest() {
+  var w = f.contentWindow;
+  atEnd(function (done) {
+    var keep = { of: w.DRV.of, caps: w.DRV.caps, sig: w.rbSig, psig: w.rbProjectSig, apply: w.rbApply, conn: w.olConnected, pairs: w.hwPairs, bar: w.rbBar, pull: w.pullProject };
+    var hwS = { sig: 'A', pairs: [[0, 0, 0, 1]] }, proj = 'A', projPairs = [{ ps: 0, pp: 0, bs: 0, bp: 1 }], applied = [];
+    var fin = function (ok, text) {
+      w.DRV.of = keep.of; w.DRV.caps = keep.caps; w.rbSig = keep.sig; w.rbProjectSig = keep.psig; w.rbApply = keep.apply; w.olConnected = keep.conn; w.hwPairs = keep.pairs; w.rbBar = keep.bar;
+      w.rb.pending = null; w.replaceProject(w.ensureLct(w.newProject())); w.pullProject = keep.pull; row(ok, text); done();
+    };
+    try {
+      w.pullProject = function () {};
+      w.replaceProject(w.ensureLct(w.newProject())); w.addProcessor('mctrl4k');
+      var d = w.P.devices[0]; d.hw = { kind: 'lct', host: '192.0.2.41', port: 5200, senders: [0x1103] };
+      w.DRV.of = function () { return { readLayout: function () { return Promise.resolve({ ok: true, cabinets: [{}] }); }, readBackup: function () { return Promise.resolve({ ok: true, pairs: hwS.pairs }); } }; };
+      w.DRV.caps = function () { return {}; }; w.olConnected = function () { return true; }; w.rbBar = function () {};
+      w.rbSig = function () { return hwS.sig; }; w.rbProjectSig = function () { return proj; }; w.hwPairs = function () { return projPairs; };
+      w.rbApply = function (res, why) { applied.push(why); proj = hwS.sig; projPairs = hwS.pairs.map(function (q) { return { ps: q[0], pp: q[1], bs: q[2], bp: q[3] }; }); };
+      ['agreed', 'seen', 'busy', 'at'].forEach(function (k) { w.rb[k] = {}; }); w.rb.pending = null;
+      var step = function (fn) { return function () { fn(); w._rbAuto(d); return new Promise(function (r) { setTimeout(r, 30); }); }; };
+      var log = [];
+      Promise.resolve()
+        .then(step(function () {})).then(function () { log.push('same:' + applied.length); })
+        .then(step(function () { hwS.sig = 'B'; })).then(function () { log.push('changed:' + applied.join('/')); })
+        .then(step(function () {})).then(function () { log.push('again:' + applied.length); })
+        .then(step(function () { hwS.pairs = [[0, 0, 0, 1], [0, 2, 0, 3]]; })).then(function () { log.push('pairs:' + applied.length); })
+        .then(step(function () { proj = 'mine'; hwS.sig = 'D'; })).then(function () { log.push('edited here:' + applied.length + (w.rb.pending ? ' bar' : ' nobar')); })
+        .then(step(function () { w.rb.pending = null; })).then(function () { log.push('asked once:' + applied.length + (w.rb.pending ? ' bar' : ' nobar')); })
+        .then(function () {
+          var want = 'same:0|changed:automatic: the processor’s layout changed|again:1|pairs:2|edited here:2 bar|asked once:2 nobar';
+          fin(log.join('|') === want, 'Read-back follows the processor by itself: unchanged = nothing, its layout or backup pairs changed = read in, the same state twice = once, changed here too = the bar (once) — ' + log.join(' | '));
+        }, function (e) { fin(false, 'rbAuto threw ' + e.message); });
+    } catch (ex) { fin(false, 'rbAuto test threw ' + ex.message); }
+  });
+}
 function heldErrorsTest() {
   var w = f.contentWindow, P = function () { return w.P; };
   atEnd(function (done) {
@@ -1443,12 +1564,14 @@ function heldErrorsTest() {
       d.hw = { kind: 'lct', host: '192.0.2.40', port: 5200, name: 'MCTRL4K', senders: [0x1103] };
       var read = function (ber, psu) {   // one reading of 3 cabinets on P1 (card 0 on the link): bit errors per cabinet, PSU 2 of cabinet 3
         var h = w.hltNorm(d, { ports: [{ card: 0, port: 0, link: 'ok', cabinets: 3 }], events: [], cabinets: [0, 1, 2].map(function (i) {
-          return { card: 0, port: 0, index: i, side: 'primary', dark: false, temp: 40, tempStatus: 'ok', voltage: 5, voltStatus: 'ok', bitErrors: ber[i], psu: psu && i === 2 ? [1, 0] : [1, 1] }; }) });
+          return { card: 0, port: 0, index: i, side: 'primary', dark: false, temp: 40, tempStatus: 'ok', voltage: 5, voltStatus: 'ok', bitErrors: ber[i], psu: psu === 'zero' ? [0, 0] : psu && i === 2 ? [1, 0] : [1, 1] }; }) });
         w.hlt.by[d.id] = h; w.hltLatch(d, h);
         return w.hlt.log.map(function (e) { return e.where.replace(/^.*cabinet /, 'c') + ' ' + e.text + (e.ended ? ' (ended)' : ''); }).join(' | ');
       };
       var stub = function (fn) { var k = w.DRV.post; w.DRV.post = function (fam, path, body) { posts.push(path + ' ' + JSON.stringify(body.targets)); return Promise.resolve({ ok: true, written: body.targets ? body.targets.length : 1, failed: 0 }); };
         try { return fn(); } finally { w.DRV.post = k; } };   // clearErrors posts at once: the stub only has to be there for the call
+      var z = read([0, 0, 0], 'zero');   // every supply 00 on cards that answer = not monitored (an H5's 402 cabinets, 2026-12-29), no alarm
+      if (z !== '' || w.hlt.by[d.id].cabinets.some(function (c) { return c.psu; })) return fin(false, 'held errors: power supplies 00 00 on answering cards must not alarm — got ' + z);
       var a = read([0, 4, 0], true);
       if (a !== 'c2 bit errors (4) | c3 power supply 2 failed') return fin(false, 'held errors: first reading ' + a);
       read([0, 4, 0], false); var b = read([0, 4, 0], false);

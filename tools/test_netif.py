@@ -544,7 +544,75 @@ if lo_ok:
     sr = netif.search_report(owners=True)
     ok([p['text'] for p in sr['problems'] if p['code'] == 'port'] == ['VMP_XCenter.exe on this computer holds UDP 54622'],
        'another program holding a search port is named (Open Nova\'s own sockets aren\'t)', sr['problems'])
+    # who holds the ports: one reading for searches at the same time, and "nobody" is good for 2 minutes
+    reads = []
+    def slow(ports=None): reads.append(1); time.sleep(0.3); return {54622: []}
+    sysdiag.udp_owners = slow; netif._owners.update(at=0.0, v=None)
+    ts = [threading.Thread(target=netif.search_report, kwargs={'owners': True}) for _ in range(3)]
+    for t in ts: t.start()
+    for t in ts: t.join()
+    ok(len(reads) == 1, 'three kinds of search at once (NovaLCT, Unico, COEX): the port owners read once', len(reads))
+    netif._owners['at'] = time.time() - 60; netif.search_report(owners=True); n1 = len(reads)
+    netif._owners['at'] = time.time() - 130; netif.search_report(owners=True)
+    ok(n1 == 1 and len(reads) == 2, 'nobody held one: read again after 2 minutes, not at every background search', (n1, len(reads)))
+    netif._owners.update(at=time.time() - 40, v=[{'port': 3800, 'pid': 1, 'name': 'x'}]); netif.search_report(owners=True)
+    ok(len(reads) == 3, 'a program that held one: read again after 30 s (it may be closed now)', len(reads))
     sysdiag.udp_owners = real_owners; netif._owners.update(at=0.0, v=None)
+
+    # ---- the firewall (novalink.fw_now / fw_problems, sysdiag.fw_check through a stand-in): said first when it keeps
+    # the replies out, logged once per change (console + recording), on the ping
+    import novalink   # noqa: E402
+    real_check, marks = sysdiag.fw_check, []
+    real_mark = novalink.wirelog.mark
+    novalink.wirelog.mark = lambda text, **k: marks.append(text)
+    fw = {'state': 'blocked', 'line': 'Windows Firewall blocks Open Nova\'s Python on Public networks (x)', 'fix': 'Fix (needs an administrator): y'}
+    sysdiag.fw_check = lambda exe=None: dict(fw)
+    try:
+        novalink.FIREWALL[:] = [None, None]
+        if novalink.fw_problems not in netif.SEARCH_EXTRA: netif.SEARCH_EXTRA.append(novalink.fw_problems)
+        sr = netif.search_report(owners=True)
+        ok(sr['problems'] and sr['problems'][0]['code'] == 'firewall' and 'Public networks' in sr['problems'][0]['text'] and 'Fix' in sr['problems'][0]['text'],
+           'firewall blocked: the search report says it first, with the fix', sr['problems'][:1])
+        novalink.fw_now(0); novalink.fw_now(0)
+        ok(len(marks) == 1 and marks[0].startswith('Firewall: blocked · ') and 'Fix' in marks[0], 'logged once while it stays the same', marks)
+        fw.update(state='ok', line='Windows Firewall allows Open Nova\'s Python on Public networks', fix='')
+        novalink.fw_now(0)
+        sr = netif.search_report(owners=True)
+        ok(len(marks) == 2 and marks[1].startswith('Firewall: ok') and not [x for x in sr['problems'] if x['code'] == 'firewall'],
+           'allowed later: the change logged, nothing said in the search', marks)
+        ok(not [x for x in netif.search_report()['problems'] if x['code'] == 'firewall'], 'without owners (a plain search report) it isn\'t asked')
+        # a search never waits for a check once the watcher has one, however old; a block older than 30 s is looked at again by the watcher
+        checks = []
+        sysdiag.fw_check = lambda exe=None: checks.append(1) or dict(fw)
+        novalink.FW_ASK.clear(); novalink.FIREWALL[0]['at'] = time.time() - 280
+        novalink.fw_problems(); ok(not checks and not novalink.FW_ASK.is_set(), 'a search uses the watcher\'s last answer (nothing started for it)', checks)
+        novalink.FIREWALL[0].update(state='blocked', line='Windows Firewall blocks it', at=time.time() - 31)
+        pr = novalink.fw_problems()
+        ok(not checks and pr and novalink.FW_ASK.is_set(), 'a block 31 s old: said at once, and the watcher asked to look again', (checks, pr))
+        class Enough(BaseException): pass
+        def once(age):
+            if checks: raise Enough                      # its second turn: enough seen
+            return real_now(age)
+        real_now, novalink.fw_now = novalink.fw_now, once
+        novalink.FIREWALL[1] = None; t0 = time.time(); novalink.FW_ASK.set(); real_marks = sysdiag.downloaded_marks; sysdiag.downloaded_marks = lambda: []
+        def watch():
+            try: novalink.fw_watch(at=(60, 0.01), every=60)
+            except Enough: pass
+        w = threading.Thread(target=watch, daemon=True); w.start(); w.join(10)
+        novalink.fw_now, sysdiag.downloaded_marks = real_now, real_marks
+        ok(checks == [1] and time.time() - t0 < 10 and not novalink.fw_problems(), 'the watcher looks again at once, not at its next turn: the next search no longer says it', checks)
+        # the start window gone, or without a character (a code page): the check still lands in the recording and is answered
+        class Gone:
+            def write(self, s): raise UnicodeEncodeError('charmap', s, 0, 1, 'no such character')
+            def flush(self): raise OSError('closed')
+        so, sys.stdout = sys.stdout, Gone(); n0 = len(marks); fw.update(state='notAllowed', line='x ▸ y')
+        try: r = novalink.fw_now(0); err = None
+        except Exception as e: r, err = None, e  # noqa: BLE001
+        finally: sys.stdout = so
+        ok(err is None and r['state'] == 'notAllowed' and len(marks) == n0 + 1, 'the start window can\'t show the line: it is in the recording all the same', err)
+    finally:
+        sysdiag.fw_check = real_check; novalink.wirelog.mark = real_mark
+        netif.SEARCH_EXTRA[:] = [f for f in netif.SEARCH_EXTRA if f is not novalink.fw_problems]
 
     # ---- MX / CX announcements: heard on all three ports (VMP's XCenter holds the first); a port that can't be bound is said
     import coexlink   # noqa: E402

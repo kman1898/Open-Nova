@@ -22,6 +22,45 @@ in Tools ▸ Diagnostics (decoded frames, Wireshark export). WebSocket frames fr
 Nothing here sends anything of Open Nova's own to a processor except two reads, both recorded like every other call: the
 relay's discovery ask (to learn the ports) and, for COEX, one `GET /api/v1/device/hw` (to learn the MAC for the announcement).
 
+## 0a. A processor on the network that a NovaStar program is using: Open Nova steps aside
+
+`tools/netyield.py` (a helper thread: every 0.5 s while a NovaStar program runs on Windows, else every 2.5 s): when a
+NovaStar program on this computer (NovaLCT or its MarsServerProvider, Unico, CabinetTool, any other NovaStar program)
+holds a TCP connection to a processor on one of NovaStar's ports, Open Nova sends that processor nothing until the
+program has let go for 15 s: its idle connection is closed, a read that was running stops at its next frame and its
+request answers "busy" (never half a reading taken for dark cabinets), new requests (Monitor, Send, Detect …) are
+refused "busy" with the reason, and the Monitor shows "⏸ Paused: NovaLCT is connected to …" and keeps its last reading
+(no wall error). Open Nova's own Send / Save that is already running is not cut. The same pause covers:
+- **the USB / COM bridge** (`vendortap.BridgeRelay._hold`): while NovaLCT is connected through it, the controller is
+  NovaLCT's alone (a "guest" exclusive hold; Open Nova's own requests refused at once); shared again when it disconnects;
+- **the network relay** (expert, `Relay._guest`): while a vendor app is connected through it;
+- **COEX / Unico** links (HTTP): refused "busy" for a held processor too (coexlink / unicolink).
+- **Not the H's own web page** (`hweb`, HTTP port 80). It is another service on the H that NovaLCT doesn't use, so
+  Login, Save its files, Record now and the web relay keep working while NovaLCT is connected to the same H (user,
+  2026-12-18: "We need to be able to connect to the web UI and LCT at the same time"). `hweb.WEB_HOLDS` names the
+  yield sources that would stop it too; none for now.
+
+**Feedback while paused (alpha.16, user 2026-12-18: "I would assume that we would have feedback in our app while LCT is
+running"):** Open Nova still sends nothing to a processor NovaLCT holds. Instead:
+- **NovaLCT's own traffic is decoded** (`tools/livestate.py`): its writes to the receiving cards' colour block
+  (`0x02000000` +0 gamma, +1 brightness, +2..+4 R G B) and the replies to its reads of it, per processor.
+  - Fed live by the relay (`vendortap._live`: the network relay and the USB / COM bridge) and by the recorder's live tap
+    (netcap).
+  - The helper serves it at `GET /api/hw/livestate`. The app polls it every 2 s (`hwLivePoll`).
+  - The Screen Settings tab takes the values as the processor's applied ones ("set in NovaLCT"), through the same
+    `DRV_LCT.colorOf` a read uses.
+  - The Monitor shows "In NovaLCT: brightness 85 % · set 2 s ago".
+- **An H with its web login saved:** every 5 s, the screens' brightness through the H's own page read
+  (`/api/hw/hweb/brightness` → `/api/screen/readList`, its `brightness` per screen, seen live on an H2). The Monitor shows
+  "On the H: 85 % brightness".
+While any NovaStar program with a window (or NovaLCT's Mars) runs here, Open Nova also closes each TCP processor
+connection right after its request (`novalink.VENDOR_AROUND`), so a one-connection processor (VX1000 …) is free for it
+between Open Nova's polls; otherwise Open Nova's kept-open link would make the program's own connect fail unseen.
+Why: 2026-12-03 a receiving-card program update in NovaLCT ("In case of the failure of program updating …") failed on a
+NovaPro HD at …:5200 while Open Nova's Monitor read the same processor every few seconds; NovaLCT pauses its own
+monitoring while it sends, and a VX1000 takes only one connection at a time. Only this computer's programs are seen.
+Every change is a recorder mark ("Processor sharing: …"); REPORT.md lists the processors held at the time.
+
 ## 0. A controller on USB: automatic
 
 A NovaStar controller on USB (NovaPro HD has no Ethernet) needs nothing from the tester: the helper's USB coordinator
@@ -52,8 +91,16 @@ it isn't asked again until Open Nova starts again. `OPENNOVA_NET_CAPTURE=0` turn
 **How (Windows, `pktmon`, Windows 10 2004+ / 11, built in, nothing installed):**
 - Only administrators may record. So the helper, which is never elevated, starts `tools/netcap_worker.py` once per session
   through ShellExecute "runas" (pythonw, no window). The worker runs only fixed commands. The helper's control file
-  (`diagnostics/netcap-work/<session>/control.json`) says only on / off / cut / quit. Status goes to `worker.json` and
-  `worker.log` in the same folder.
+  (`%LOCALAPPDATA%\OpenNova\netcap-work\<session>\control.json`) says only on / off / cut / quit. Status goes to
+  `worker.json` and `worker.log` in the same folder; the helper copies those logs (never packets) to
+  `diagnostics/netcap-work/<session>/` for a report.
+- The work folder is on this computer's own disk, out of the Open Nova folder (`netcap.win_work_root`, like the Mac's
+  below). Tester PC, 2026-12-18: Open Nova ran from a Nextcloud folder; Nextcloud uploaded the `.etl` files while pktmon
+  wrote them and held them open, so they couldn't be removed after conversion (`[WinError 32]`) and the folder grew by
+  289 MB in 15 minutes. The finished recordings still go to `diagnostics/<day>/vendor/captures`. The elevated worker
+  accepts only a session folder inside a folder named `netcap-work`, neither of them a link or junction, and converts /
+  removes files only inside its own work root. Folders an earlier version left in `diagnostics/netcap-work` are left as
+  they are (their converted `.pcapng` files are still taken; their `.etl` files are not converted any more).
 - On: `pktmon filter add OpenNova<port> -p <port>` for 31 ports. pktmon allows 32 filters and only single ports, no ranges:
   UDP 3800, TCP 5200-5220 (an H uses 5201+ per output slot), Unico 5600 / 8088 / 15200, COEX 54622-54624 / 54700 / 8001 / 9001.
   Then `pktmon start --capture --comp nics --pkt-size 0 -f <run>\nova.etl -s 32 -m multi-file`: whole packets, network
@@ -74,9 +121,31 @@ it isn't asked again until Open Nova starts again. `OPENNOVA_NET_CAPTURE=0` turn
   - The worker holds a handle to the helper's process; when the helper ends (Open Nova closed or crashed) it stops pktmon,
     removes its filters, converts, and exits.
   - At start it looks at `pktmon status`. Its own recording from a crashed session (the log file is in `netcap-work`) is
-    stopped and converted. Anyone else's: state *busy*, nothing touched, no filter changed.
-  - Leftover `.etl` / `.pcapng` files are picked up by the next session.
-- One recording stops by itself at 4000 MB.
+    stopped, and converted when it is in the work folder (an earlier version's in diagnostics: stopped only). Anyone else's: state *busy*, nothing touched, no filter changed.
+  - Leftover `.etl` / `.pcapng` files are picked up by the next session, converted beside the new recording. One that can't
+    be converted twice stays where it is with a `<name>.etl.txt` note; it is never removed.
+- One recording stops by itself at 4000 MB, counted across its 2-minute saves (Allow recording starts a new count).
+
+**Live feedback while NovaLCT holds a processor (`tools/livetap.py` → `tools/livestate.py`, 2026-12-18):** Open Nova
+sends a held processor nothing (§0a), so the app's feedback comes from what NovaLCT itself says to it. While the recorder
+records (a NovaStar program open, or Record now), the helper follows the recorder's files as they grow (every 0.3 s),
+puts each TCP direction of NovaLCT's ports 5200-5232 back in order (a retransmission counted once, a segment that overtook
+another waits for it up to 0.5 s, then the gap is skipped) and feeds the frames to `livestate` (brightness, gamma, colour
+temperature: written by NovaLCT, or read back). Open Nova's own connections are left out (by local port). Nothing is sent.
+- **macOS [I]:** the tcpdump files themselves (`-U`: written packet by packet; `-C` rotation and the next run after a save
+  are followed).
+- **Windows:** pktmon's files are readable only once converted (every 2 minutes), so the elevated worker also keeps a
+  **live tap**: a raw socket (`SIO_RCVALL`) that only listens, on each adapter that reaches a processor the helper knows,
+  and writes only TCP 5200-5232 packets of those processors to `%LOCALAPPDATA%\OpenNova\netcap-work\<session>\live<N>.pcap` (raw IP, 4 MB each,
+  the last two kept, removed when the recording stops). No new prompt: it is the same worker. If the socket can't be had,
+  `worker.log` / `worker.json` (`live`: state, error, packets tx / rx) say why and pktmon records as always.
+  [I] on a real PC: that outgoing packets (NovaLCT's writes) are heard as well as incoming ones (`live.packets.tx`), and
+  that Windows' firewall doesn't hold back incoming packets or ask. The first second or two of a connection to a
+  processor not seen before is missed (its address comes from the connection table, every 2.5 s).
+- Tested (`test_netcap.py` t_live_*): a file followed in pieces (a header and a record cut short, rotation, a file moved
+  away), TCP order (a segment early, a retransmission, a gap), IPv6, Open Nova's own connection, the live tap's filter and
+  files, the tap with a stand-in socket, the real worker (its raw socket refused without elevation: logged, recording on),
+  the Mac's stand-in tcpdump. Not tested: the real `SIO_RCVALL` socket (needs an administrator).
 
 **VMP + COEX (e.g. an MX40 Pro):**
 - The recording starts when VMP's own window process `VMP.exe` runs. Its service `VMP_XCenter.exe` and the offline
@@ -109,6 +178,26 @@ don't run there).
 - USB recording (USBPcap, §0) has its own one-time **Allow USB recording**: two different recorders, two prompts.
 
 Tests: `tools/test_netcap.py`. The real worker runs against a stand-in pktmon and a fake world. No UAC, no real pktmon.
+
+## 0c. The H's own web page: everything it does, recorded (2026-12-17)
+
+The H series serve their own web page, which Open Nova is to replace one day. Hardware card of an H ▸ **Web page…** (or Tools ▸
+Vendor apps ▸ H web page):
+- **Record now** (`netcap` `net-record`): everything to and from that H, on every port, with only a browser open; Open Nova
+  only listens. Asks for the computer's permission at each start. Use the page in a private window on the same computer, or
+  reload it with Cmd / Ctrl + Shift + R, so its scripts and login are in the recording. Saved as
+  `vendor/captures/<time>_H_web_page_network….pcap(ng)` + `.nwl`; `…_whole.nwl` at Stop is the whole recording in one.
+  macOS: the recorder works in `~/Library/Application Support/OpenNova/netcap-work`, the finished files are moved here.
+  [I] not yet run on a real Mac.
+- **Use the relay** (`vendortap` kind `hweb`): without the recorder. The page opens at an address on this computer
+  (80, else 8880-8883 → the H's 80; its WebSocket on 8080) and is recorded on the way, unchanged.
+- **Save its files** (`hweb.pages`): the page's own scripts (GET only, nothing under /api, no login) in `vendor/web/`.
+- **Not recorded yet** (`tools/hwebmap.py`, `tools/hweb_api.json`): the known functions the recordings don't hold so far; ⚠ = restarts
+  or erases.
+
+These recordings are never cleaned up. Logins and tokens are hidden in the `.nwl`. A raw `.pcap` holds the login in a form
+anyone can turn back: it stays on this computer (or wherever its folder is synced to) and is left out of problem reports,
+with a note.
 
 ## 1. Detect (read-only)
 

@@ -34,7 +34,7 @@ var HLT_COL = { primary: '#2fae6a', none: '#2fae6a', backup: '#e0a84a', dark: '#
 // kept until Clear {key, dev, devName, card, port, index, kind, text, level, t, ended, n, pt}; base[dev|card|port|index] =
 // counter values a Clear couldn't zero on the processor (counted from there); gone[key] = newest processor alarm-log time
 // already cleared (Unico's log keeps old entries); rev = bumped when held changes (map redraw)
-var hlt = { by: {}, log: [], seen: {}, held: {}, base: {}, gone: {}, rev: 0, watch: {}, view: 'off', okOpen: {} };   // okOpen[device id] = its healthy ports shown
+var hlt = { by: {}, log: [], seen: {}, held: {}, base: {}, gone: {}, rev: 0, watch: {}, view: 'off', okOpen: {}, ber: {} };   // ber: see hltBerTrend   // okOpen[device id] = its healthy ports shown
 // a processor's own "back to normal" entries (Unico's alarm log) -> the conditions they end
 var HLT_ENDS = { 'data link restored': /^data link broken/, 'voltage normal': /^voltage (high|low)/, 'temperature normal': /^temperature (high|low)/,
   'bit errors cleared': /^bit errors$/, 'primary clean': /^bit errors on primary/, 'backup clean': /^bit errors on backup/, 'fed from primary': /^fed from backup/,
@@ -53,9 +53,12 @@ function hltPoll(d) {
   return DRV.of(d).monitor(d, { known: known, pairs: pairs }).then(function (r) {   // the processor's driver (drv-*.js)
     // the helper's one link to this processor is held by a Send / Save (from this or another window): skip this round
     // quietly and keep the last reading — not an error, not an event
-    if (r.busy) { w.busy = true; return; }
+    // (or a NovaStar program on this computer — NovaLCT … — is connected to it: Open Nova stays off it, tools/netyield.py)
+    if (r.busy) { var why = function (x) { return String(x || '').replace(/:\d+\b/g, ''); };   // NovaLCT hops between an H's card ports: not a new reason each time
+      if (why(w.busyWhy) !== why(r.error)) log('health_paused', { processor: d.name, why: r.error || '' }); w.busy = true; w.busyWhy = r.error || ''; w.err = ''; return; }
     if (!r.ok) throw new Error(r.error || 'health failed');
-    w.busy = false;
+    if (w.busyWhy) log('health_resumed', { processor: d.name });
+    w.busy = false; w.busyWhy = '';
     if (gen !== ((hw.gen || {})[d.id] || 0) || !d.hw) return;   // relinked / unlinked meanwhile: not this link's reading
     if (cg !== (w.cgen || 0)) return;                            // read before a Clear: its counters are stale
     var h = hltNorm(d, r.health);
@@ -75,7 +78,8 @@ function hltPoll(d) {
 function hltNorm(d, h) {
   var cards = cardsOfDevice(d), g = function (x) { return cards[x.card || 0]; };
   h.ports.forEach(function (p) { p.card = g(p); if (p.backup) p.backup.card = cards[p.backup.card || 0]; });
-  h.cabinets.forEach(function (c) { c.card = g(c); });
+  // a card that answers is powered: no supply reading ok = the supplies aren't monitored (novalink.psu_state; an H5's 402 cabinets, 2026-12-29)
+  h.cabinets.forEach(function (c) { c.card = g(c); if (c.psu && c.psu.indexOf(1) < 0) c.psu = null; });
   h.events.forEach(function (e) { e.card = g(e); });
   h.at = Date.now();
   // values read only every few polls (NovaLCT bit errors / disconnects / power supplies): keep the last ones in between
@@ -99,6 +103,7 @@ function hltNorm(d, h) {
       if (b && b[k] != null) { if (c[k] < b[k]) { delete b[k]; hltErrMark('base', d.id + '|' + c.card + '|' + c.port + '|' + c.index); } else c[k] -= b[k]; }
     });
   });
+  hltBerTrend(d, h);
   // bit errors, failed power supplies and dark cabinets as events per cabinet, from the (kept) readings, so they hold
   // between the polls that read them; the readers' own versions of these (no processor time) are replaced
   h.events = h.events.filter(function (e) { return e.t || !/^bit errors$|^power supply .* failed|cabinet\(s\) not answering/.test(e.text); });
@@ -425,6 +430,19 @@ function hltClear(scope) {
     return DRV.of(d).clearErrors(d, tg && tg[0].card >= 0 ? tg : null).then(done, function (e) { return done({ ok: false, error: 'helper: ' + e.message }); });
   })).then(function (msgs) { toast(said + ' · ' + msgs.join(' · ')); hltRedraw(); });
 }
+// Whether a cabinet's bit-error counter still climbs (user, 2026-12-30: the H5's counts "really weird"): the card's number is
+// a running total since its last clear, and a bad link shows on every cabinet after it in the chain, so a big number alone
+// doesn't say whether anything is wrong now. hlt.ber[key] = {v: last raw count, t: first seen, rose: last rise, add: since
+// first seen} for this session; the side panel says "rising" or "steady since …".
+function hltBerTrend(d, h) {
+  var now = Date.now();
+  h.cabinets.forEach(function (c) {
+    if (c.bitErrorsRaw == null) return;
+    var k = d.id + '|' + c.card + '|' + c.port + '|' + c.index, o = hlt.ber[k];
+    if (!o || c.bitErrorsRaw < o.v) { hlt.ber[k] = { v: c.bitErrorsRaw, t: now, rose: null, add: 0 }; return; }   // first seen, or restarted / cleared
+    if (c.bitErrorsRaw > o.v) { o.add += c.bitErrorsRaw - o.v; o.rose = now; o.v = c.bitErrorsRaw; }
+  });
+}
 // After a Clear: the bit-error counters are 0 on the processor (zeroed) or count from their value now. Disconnections
 // always count from now: whether 0x01000076 zeroes them too isn't known (a lower reading later drops the baseline).
 function hltBaseline(d, cab, zeroed) {
@@ -677,11 +695,18 @@ function hltMapHtml() {
       if (pl[pk]) counts.held++;
       var tip = portLabel(c.sender, c.port) + ' · cabinet ' + (idx + 1) + ' — ' + st.text + (x && x.temp != null && !x.missing ? ' · ' + tempFmt(x.temp) : '') + (x && x.voltage ? ' · ' + x.voltage.toFixed(2) + ' V' : '') + (x && x.bitErrors ? ' · bit errors ' + (x.bitErrors === 65535 ? '65535+ (counter full)' : x.bitErrors) : '') + (x && x.disconnects ? ' · ' + x.disconnects + ' disconnect' + (x.disconnects === 1 ? '' : 's') : '') + (x && x.psu ? ' · power ' + x.psu.map(function (v) { return v === 1 ? 'ok' : v === 0 ? 'FAILED' : '?'; }).join(' / ') : '');
       // errors kept until Clear: an outline and a corner dot, solid while it lasts, dashed / hollow once it ended
-      var held = hltHeldAt(c.sender, c.port, idx), live = held.filter(function (r) { return !r.ended; }), mark = '';
-      if (held.length) {
-        var mc = held.some(function (r) { return r.level === 'error'; }) ? HLT_COL.error : '#f2b33d';
-        tip += '\nKept until Clear: ' + hltHeldText(held) + '\nRight-click to clear';
-        var sw = Math.max(4 * u, Math.min(c.w, c.h) * 0.05), rr = Math.max(6 * u, Math.min(c.w, c.h) * 0.09);   // visible however small the map is drawn
+      var held = hltHeldAt(c.sender, c.port, idx), mark = '';
+      if (held.length) tip += '\nKept until Clear: ' + hltHeldText(held) + '\nRight-click to clear';
+      // which of them mark the map (user, 2026-12-30: with a red dot on nearly every one of 402 cabinets the map no longer showed
+      // what is lit and where the breaks are): Status / Temperature / Voltage mark only errors still going on, not bit errors
+      // (they have their own view); Bit errors marks those, ended too. All of them stay in Events and the side panel until Clear.
+      var shown = view === 'ber' ? held.filter(function (r) { return /^bit errors/.test(r.text); }) : held.filter(function (r) { return !r.ended && !/^bit errors/.test(r.text); });
+      var live = shown.filter(function (r) { return !r.ended; });
+      if (shown.length) {
+        var mc = shown.some(function (r) { return r.level === 'error'; }) ? HLT_COL.error : '#f2b33d';
+        // a thin outline and a corner dot, scaled to the cabinet: they mark it without hiding the map (user, 2026-12-29: the old
+        // ones, at least 6 screen px, covered an H5's small cabinets)
+        var m = Math.min(c.w, c.h), sw = Math.min(m * 0.06, Math.max(1.2 * u, m * 0.03)), rr = Math.min(m * 0.14, Math.max(2.5 * u, m * 0.08));
         mark = '<rect x="' + (c.x + sw) + '" y="' + (c.y + sw) + '" width="' + Math.max(0, c.w - 2 * sw) + '" height="' + Math.max(0, c.h - 2 * sw) + '" fill="none" stroke="' + mc + '" stroke-width="' + sw + '"' + (live.length ? '' : ' stroke-dasharray="' + 2 * sw + ' ' + 1.5 * sw + '"') + '/>' +
           '<circle class="hm-mark" cx="' + (c.x + c.w - sw - rr * 1.4) + '" cy="' + (c.y + sw + rr * 1.4) + '" r="' + rr + '" fill="' + (live.length ? mc : 'none') + '" stroke="' + (live.length ? '#fff' : mc) + '" stroke-width="' + rr * 0.4 + '"/>';
       }
@@ -690,13 +715,16 @@ function hltMapHtml() {
         (x && x.dark ? '<path d="M' + (c.x + c.w * .25) + ' ' + (c.y + c.h * .25) + 'L' + (c.x + c.w * .75) + ' ' + (c.y + c.h * .75) + 'M' + (c.x + c.w * .75) + ' ' + (c.y + c.h * .25) + 'L' + (c.x + c.w * .25) + ' ' + (c.y + c.h * .75) + '" stroke="#fff" stroke-width="' + 3 * u + '"/>' : '') + mark;
       if (Math.min(c.w, c.h) / u > 26) svg += '<text x="' + (c.x + 4 * u) + '" y="' + (c.y + 12 * u) + '" font-size="' + 10 * u + '" fill="#fff" font-weight="700" stroke="#000" stroke-width="' + 2 * u + '" paint-order="stroke">' + 'P' + (c.port + 1) + '·' + (idx + 1) + '</text>' +
         (hit ? '<text x="' + (c.x + c.w / 2) + '" y="' + (c.y + c.h * 0.68) + '" text-anchor="middle" dominant-baseline="central" font-size="' + 13 * u + '" fill="#fff" font-weight="700" filter="url(#hmTxt)">' + (view === 'volt' ? hit.v.toFixed(2) : tempFmt(hit.v, 1, true)) + '</text>' : view === 'ber' && x && x.bitErrors ? '<text x="' + (c.x + c.w / 2) + '" y="' + (c.y + c.h * 0.68) + '" text-anchor="middle" dominant-baseline="central" font-size="' + 13 * u + '" fill="#fff" font-weight="700" stroke="#000" stroke-width="' + 2.5 * u + '" paint-order="stroke">' + x.bitErrors + '</text>' : '');
+      // the cabinet's group ends here: left open, every cabinet sat inside the one before it, so hovering one lit up the whole
+      // run before it (blue outlines) and Safari selected them all (an H5's 402 cabinets, 2026-12-29)
+      svg += '</g>';
       seenPorts[c.sender + ':' + c.port] = 1;
     });
     // cable runs, and the break: where the primary feed stops (a split chain), or before the first cabinet (primary dead)
     Object.keys(seenPorts).forEach(function (k) {
       var list = ports[k] || [], sp = k.split(':'), p = portInfo(+sp[0], +sp[1]);
       if (list.length > 1) svg += '<polyline points="' + list.map(function (c) { return (c.x + c.width / 2) + ',' + (c.y + c.height / 2); }).join(' ') + '" fill="none" stroke="rgba(255,255,255,.55)" stroke-width="' + 2 * u + '" stroke-linejoin="round"/>';
-      if (list.length) svg += '<circle cx="' + (list[0].x + list[0].width / 2) + '" cy="' + (list[0].y + list[0].height / 2) + '" r="' + 5 * u + '" fill="#fff"/>';   // cable in
+      if (list.length) svg += '<circle cx="' + (list[0].x + list[0].width / 2) + '" cy="' + (list[0].y + list[0].height / 2) + '" r="' + Math.min(4 * u, Math.min(list[0].width, list[0].height) * 0.12) + '" fill="#fff"/>';   // cable in
       if (!p) return;
       var bk = p.breakBefore != null ? p.breakBefore : /primary failed/.test(p.link || '') ? 0 : null;
       if (bk == null) return;
@@ -704,9 +732,10 @@ function hltMapHtml() {
       if (b && a) { mx = (a.x + a.width / 2 + b.x + b.width / 2) / 2; my = (a.y + a.height / 2 + b.y + b.height / 2) / 2; }
       else if (b) { mx = b.x + b.width / 2; my = b.y + 8 * u; }
       else return;
+      var br = Math.min(11 * u, Math.min(b.width, b.height) * 0.3), bs = br / 11;   // the break mark, no bigger than a third of a cabinet
       svg += '<g class="hm-break"><title>' + esc(portLabel(+sp[0], +sp[1]) + ': ' + (bk ? 'data break between cabinets ' + bk + ' and ' + (bk + 1) + ' — cabinets ' + (bk + 1) + '–' + list.length + ' fed from the backup port' : 'primary port dead — the whole chain is fed from the backup port')) + '</title>' +
-        '<circle cx="' + mx + '" cy="' + my + '" r="' + 11 * u + '" fill="' + HLT_COL.dark + '" stroke="#fff" stroke-width="' + 2.5 * u + '"/>' +
-        '<path d="M' + (mx - 5 * u) + ' ' + (my - 5 * u) + 'L' + (mx + 5 * u) + ' ' + (my + 5 * u) + 'M' + (mx + 5 * u) + ' ' + (my - 5 * u) + 'L' + (mx - 5 * u) + ' ' + (my + 5 * u) + '" stroke="#fff" stroke-width="' + 3 * u + '"/></g>';
+        '<circle cx="' + mx + '" cy="' + my + '" r="' + br + '" fill="' + HLT_COL.dark + '" stroke="#fff" stroke-width="' + 2.5 * bs + '"/>' +
+        '<path d="M' + (mx - 5 * bs) + ' ' + (my - 5 * bs) + 'L' + (mx + 5 * bs) + ' ' + (my + 5 * bs) + 'M' + (mx + 5 * bs) + ' ' + (my - 5 * bs) + 'L' + (mx - 5 * bs) + ' ' + (my + 5 * bs) + '" stroke="#fff" stroke-width="' + 3 * bs + '"/></g>';
     });
     svg += '</svg>';
     out += '<div class="hm-screen"><div class="hm-h"><b>' + esc(lc.name) + '</b><span class="hint">' + cells.length + ' cabinets</span>' +
@@ -729,7 +758,104 @@ function hltMapHtml() {
     v === 'temp' ? '<div class="hm-legend"><span><i class="hm-heat"></i>' + tempFmt(-20, 0) + ' … ' + tempFmt(80, 0) + '</span><span><i style="background:' + HLT_COL.dark + '"></i>dark</span><span><b class="hm-x">✕</b>break</span></div>' :
     '<div class="hm-legend"><span><i style="background:' + HLT_COL.primary + '"></i>on primary</span><span><i class="hm-hatch" style="background:' + HLT_COL.backup + '"></i>fed from backup</span>' +
     '<span><i style="background:' + HLT_COL.dark + '"></i>dark / fault</span><span><i style="background:#3a4252"></i>no reading</span><span title="Mapped in the layout, but the cable on that port has fewer cabinets"><i style="background:' + HLT_COL.beyond + '"></i>not on the cable</span><span><b class="hm-x">✕</b>break</span><span><b class="hm-dot">●</b>cable in</span>' +
-    '<span title="Errors stay marked until you clear them (right-click the cabinet); dashed once the problem stopped"><i class="hm-held"></i>error · <i class="hm-held ended"></i>ended, until Clear</span></div>') + '<div class="hm-screens">' + out + '</div></div>';
+    '<span title="Errors stay marked until you clear them (right-click the cabinet); dashed once the problem stopped"><i class="hm-held"></i>error · <i class="hm-held ended"></i>ended, until Clear</span></div>') +
+    '<div class="hm-body"><div class="hm-screens">' + out + '</div><aside class="hm-side" id="hmPick" hidden></aside></div></div>';
+}
+
+// The picked cabinet of the map (hlt.mapPick = "card:port:index"): outlined, and everything known about it in the side
+// panel (user, 2026-12-29: "a bigger side window that shows more info about it"): where it is, which side feeds it, its
+// readings, its errors kept until Clear with their times, its port's link and backup. Kept over redraws.
+function hltMapPick() {
+  var hm = $('hmBody'), box = $('hmPick'); if (!hm || !box) return;
+  Array.prototype.forEach.call(hm.querySelectorAll('.hm-cab.pick'), function (g) { g.classList.remove('pick'); });
+  var g = hlt.mapPick ? hm.querySelector('.hm-cab[data-cab="' + hlt.mapPick + '"]') : null;
+  if (!g) { hlt.mapPick = null; box.hidden = true; box.innerHTML = ''; return; }
+  g.classList.add('pick');
+  box.innerHTML = hltPickHtml(hlt.mapPick); box.hidden = false;
+}
+function hltPickHtml(key) {
+  var sp = key.split(':').map(Number), card = sp[0], port = sp[1], i = sp[2];
+  var d = deviceOfCard(card), h = d && hlt.by[d.id], list = hwPortCells()[card + ':' + port] || [], cell = list[i];
+  var x = h && h.cabinets.filter(function (c) { return c.card === card && c.port === port && c.index === i; })[0];
+  var p = h && h.ports.filter(function (q) { return q.card === card && q.port === port; })[0];
+  var scr = '';
+  if (cell) { var by = allCells(); P.screens.some(function (s) { return (by[s.id] || []).some(function (c) { if (c.sender === card && c.port === port && c.x === cell.x && c.y === cell.y) {
+    var lc = (P.lct || []).filter(function (l) { return l.id === s.screenId; })[0], n = P.screens.filter(function (z) { return z.screenId === s.screenId; }).length;
+    scr = lc ? lc.name + (n > 1 ? ' · ' + s.name : '') : s.name; return true; } }); }); }
+  var tm = function (t) { return new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }); };
+  var row = function (k, v, cls) { return v == null || v === '' ? '' : '<tr' + (cls ? ' class="' + cls + '"' : '') + '><th>' + esc(k) + '</th><td>' + v + '</td></tr>'; };
+  var st = hltState(x ? x : null), sec = function (t) { return '<tr class="hs-sec"><th colspan="2">' + esc(t) + '</th></tr>'; };
+  var cnt = function (v, raw) { return v == null ? null : esc(String(raw === 65535 ? '65535+ (counter full)' : v)) + (raw != null && raw !== v ? ' <span class="hint">(card ' + raw + ')</span>' : ''); };
+  var held = hltHeldAt(card, port, i);
+  var html = '<div class="hs-h"><b>' + esc(portLabel(card, port)) + ' · cabinet ' + (i + 1) + '</b><button class="hs-x" data-pickclose title="Close">✕</button></div>' +
+    '<p class="hs-state ' + st.cls + '">' + esc(st.text) + '</p><table class="hs-tbl">' +
+    sec('Where') +
+    row('Processor', d ? esc(deviceLabel(d)) : null) + row('Screen', scr ? esc(scr) : null) +
+    row('Chain', list.length ? 'cabinet ' + (i + 1) + ' of ' + list.length + (i === 0 ? ' (cable in)' : i === list.length - 1 ? ' (last)' : '') : null) +
+    row('Position', cell ? 'X ' + cell.x + ' · Y ' + cell.y : null) + row('Size', cell ? cell.width + ' × ' + cell.height + ' px' : null) +
+    sec('Readings') +
+    (x && !x.missing ? row('Fed from', x.side === 'backup' ? 'backup port' : x.side === 'primary' ? 'primary port' : 'neither side', x.dark ? 'err' : x.side === 'backup' ? 'warn' : '') +
+      row('Temperature', x.temp != null ? esc(tempFmt(x.temp)) : null, x.tempStatus && x.tempStatus !== 'ok' ? 'warn' : '') +
+      row('Voltage', x.voltage ? x.voltage.toFixed(2) + ' V' : null, x.voltStatus && x.voltStatus !== 'ok' ? 'warn' : '') +
+      row('Humidity', x.humidity != null ? x.humidity + ' %RH' : null) +
+      row('Bit errors', x.berEnabled === false ? 'not counting' : cnt(x.bitErrors, x.bitErrorsRaw), x.bitErrors ? 'warn' : '') +
+      row('', x.bitErrorsRaw ? hltBerText(d, x, tm) : null) +
+      row('Disconnects', cnt(x.disconnects, x.disconnectsRaw), x.disconnects ? 'warn' : '') +
+      row('Power supplies', x.psu ? x.psu.map(function (v, k) { return (k + 1) + ' ' + (v === 1 ? 'ok' : v === 0 ? 'FAILED' : '?'); }).join(' · ') : 'not monitored', x.psu && x.psu.indexOf(0) >= 0 ? 'err' : '')
+      : row('Reading', x && x.beyond ? 'none — the cable answers with ' + x.det + ' cabinet' + (x.det === 1 ? '' : 's') + ' on this port' : 'none yet')) +
+    row('Read', x && x.readOne ? 'just now on its own (' + tm(x.readOne) + (x.readMs != null ? ', ' + x.readMs + ' ms' : '') + ')' : h && h.at ? Math.max(0, Math.round((Date.now() - h.at) / 1000)) + ' s ago' : null) +
+    sec('Port') +
+    row('Link', p ? esc(p.link) : null, p && !/^(ok|redundant, ok)$/.test(p.link) ? 'warn' : '') +
+    row('Backup port', p && p.backup ? esc(portLabel(p.backup.card, p.backup.port)) + (p.backup.link === false ? ' — no link' : p.backup.link ? ' — link' : '') : p ? 'none' : null, p && p.backup && p.backup.link === false ? 'warn' : '') +
+    '</table>' +
+    (d && DRV.of(d).readCabinet && d.hw ? '<p class="hs-one"><button class="btn" data-pickread' + (hlt.reading ? ' disabled' : '') + ' title="Read this cabinet now: temperature, voltage, bit errors, power supplies, which side feeds it (read-only, one cabinet)">' + (hlt.reading === key ? 'Reading…' : 'Read now') + '</button>' + (hlt.readErr && hlt.readErr.key === key ? ' <span class="hint">' + esc(hlt.readErr.text) + '</span>' : '') + '</p>' : '') +
+    '<div class="hs-held"><b>Kept until Clear</b>' + (held.length ? '<ul>' + held.map(function (r) {
+      return '<li class="' + (r.level === 'error' ? 'err' : 'warn') + (r.ended ? ' ended' : '') + '">' + esc(watchText(r.text)) + '<span class="hint">since ' + tm(r.t) + (r.n > 1 ? ' · ×' + r.n : '') + (r.ended ? ' · ended ' + tm(r.ended) : '') + '</span></li>';
+    }).join('') + '</ul><button class="btn" data-pickclear>Clear this cabinet</button>' : '<p class="hint">nothing</p>') + '</div>';
+  return html;
+}
+
+function hltBerText(d, x, tm) {
+  var o = hlt.ber[d.id + '|' + x.card + '|' + x.port + '|' + x.index]; if (!o) return null;
+  var up = list(x);
+  return '<span class="hint">' + (o.rose ? 'rising: +' + o.add + ' since ' + tm(o.t) + ', last at ' + tm(o.rose) : 'steady since ' + tm(o.t) + ' (counted before that)') + '</span>' + (up ? '<br><span class="hint">' + up + '</span>' : '');
+  // the same count on the cabinets before this one = the fault sits further up the cable (it shows on every cabinet after it)
+  function list(c) {
+    var h = hlt.by[d.id]; if (!h || !c.bitErrorsRaw || c.index === 0) return '';
+    var by = {}; h.cabinets.forEach(function (z) { if (z.card === c.card && z.port === c.port) by[z.index] = z; });
+    var first = c.index;
+    while (first > 0 && by[first - 1] && by[first - 1].bitErrorsRaw && Math.abs(by[first - 1].bitErrorsRaw - c.bitErrorsRaw) <= Math.max(8, c.bitErrorsRaw * 0.05)) first--;
+    return first < c.index ? 'about the same count from cabinet ' + (first + 1) + ' on: look at the cable into cabinet ' + (first + 1) : '';
+  }
+}
+
+// Read now (side panel; user, 2026-12-30: "a single panel read … when we click on it"): this cabinet alone, through the
+// processor's driver, into the last reading (so map, side panel and events show it at once). Read-only.
+function hltReadOne(key) {
+  var sp = key.split(':').map(Number), card = sp[0], port = sp[1], i = sp[2], d = deviceOfCard(card);
+  if (!d || !d.hw || !DRV.of(d).readCabinet || hlt.reading) return Promise.resolve();
+  var cards = cardsOfDevice(d), list = hwPortCells()[card + ':' + port] || [];
+  var q = ((P.backup && P.backup.mode === 'port' ? P.backup.pairs : []) || []).filter(function (x) { return x.ms === card && x.mp === port; })[0];
+  var bk = q && cards.indexOf(q.bs) >= 0 ? [cards.indexOf(q.bs), q.bp] : null;
+  hlt.reading = key; hlt.readErr = null; hltMapPick();
+  log('cabinet_read', { processor: deviceLabel(d), where: portLabel(card, port) + ' · cabinet ' + (i + 1) });
+  return DRV.of(d).readCabinet(d, cards.indexOf(card), port, i, list.length, bk).then(function (r) {
+    hlt.reading = null;
+    if (!r.ok) { hlt.readErr = { key: key, text: r.busy ? 'busy — a Send / Save holds the link' : r.error }; return hltMapPick(); }
+    var c = r.cabinet, h = hlt.by[d.id];
+    c.card = card; c.readOne = Date.now(); c.readMs = c.ms; delete c.ms;
+    if (c.psu && c.psu.indexOf(1) < 0) c.psu = null;   // as hltNorm: no supply reading ok = not monitored
+    if (h) {
+      var b = hlt.base[d.id + '|' + card + '|' + port + '|' + i];
+      ['bitErrors', 'disconnects'].forEach(function (k) { if (c[k] == null) return; c[k + 'Raw'] = c[k]; if (b && b[k] != null && c[k] >= b[k]) c[k] -= b[k]; });
+      var at = -1; h.cabinets.forEach(function (x, k) { if (x.card === card && x.port === port && x.index === i) at = k; });
+      if (at >= 0) h.cabinets[at] = Object.assign({}, h.cabinets[at], c); else h.cabinets.push(c);
+      h.idx = null; hltBerTrend(d, h);
+    }
+    renderHealth.snap = null; var hb = $('hmBody'); if (hb) hb.dataset.key = '';   // the map redraws with it
+    log('cabinet_read_done', { processor: deviceLabel(d), where: portLabel(card, port) + ' · cabinet ' + (i + 1), side: c.side, temp: c.temp, voltage: c.voltage, bitErrors: c.bitErrorsRaw, ms: c.readMs });
+    hltRedraw();
+  }, function (e) { hlt.reading = null; hlt.readErr = { key: key, text: 'helper: ' + e.message }; hltMapPick(); });
 }
 
 // ------------------------------------------------------------------ the Health tab
@@ -745,6 +871,15 @@ function hltDeviceHtml(d) {
     esc((m && m !== d.name ? m + ' · ' : '') + hwWhere(d.hw.host, d.hw.port)) + (h ? ' <span class="hint">· ' + Math.round((Date.now() - h.at) / 1000) + ' s ago</span>' : '') +
     ' <button class="mini hl-clr" data-hlclear="' + esc(d.id) + '" title="' + esc('Clear this processor’s errors: the events, the marks on the map. ' + hltClearTip(d)) + '">Clear errors</button></div>';
   if (w.err) out += '<p class="hl-err" title="' + esc(w.err) + '">⚠ ' + esc(hwErrText(w.err)) + ' — retrying</p>';   // the same words as the Hardware card (hwErrText, app-hardware.js)
+  else if (w.busy && w.busyWhy) out += '<p class="hint" title="' + esc(w.busyWhy) + '">⏸ Paused: ' + esc(w.busyWhy.split(' — ')[0].replace(/^busy: /, '')) + '</p>';
+  var ls = w.busy && hw.livestate && d.hw && hw.livestate[String(d.hw.host).split('%')[0]];   // NovaLCT's own values meanwhile (app-hardware.js hwLivePoll)
+  if (ls && ls.brightness !== null && ls.brightness !== undefined)
+    out += '<p class="hint" title="Seen in NovaLCT’s own traffic: Open Nova sends this processor nothing while NovaLCT has it">In NovaLCT: brightness ' + Math.round(ls.brightness * 100) + ' %' +
+      (ls.gamma ? ' · gamma ' + ls.gamma : '') + ' · ' + (ls.how === 'set' ? 'set' : 'read') + ' ' + Math.round(ls.ago || 0) + ' s ago</p>';
+  var hb = w.busy && hw.hwebBr && hw.hwebBr[d.id];   // an H's own web page meanwhile (app-hardware.js hwLivePoll)
+  if (hb) out += '<p class="hint" title="Read through the H’s own web page, which works alongside NovaLCT">On the H: ' +
+    esc(hb.screens.map(function (s) { return (hb.screens.length > 1 ? s.name + ' ' : '') + (s.brightness === null ? '—' : s.brightness + ' %'); }).join(' · ')) +
+    ' brightness · ' + Math.round((Date.now() - hb.at) / 1000) + ' s ago</p>';
   if (!h) return out + '<p class="hint">Reading…</p></section>';
   var n = h.sum, c = hltCounts(function (r) { return r.dev === d.id; });   // warnings / errors as the Monitor tile counts them
   out += '<div class="hl-tiles">' +
@@ -784,7 +919,7 @@ function renderHealth() {
   if (hm) {
     if (renderHealth.snap !== ui.lastSnap) { renderHealth.snap = ui.lastSnap; renderHealth.rev = (renderHealth.rev || 0) + 1; }   // any commit, even same-length
     var key = (hlt.mapView || 'status') + '|' + watch.set.unit + '|' + (typeof heat !== 'undefined' ? heat.pal + heat.scale : '') + '|' + renderHealth.rev + '|' + hlt.rev + '|' + hltDevs().map(function (d) { var x = hlt.by[d.id]; return d.id + (x ? x.at : 0); }).join(',');
-    if (hm.dataset.key !== key) { hm.dataset.key = key; hm.innerHTML = hltMapHtml(); }
+    if (hm.dataset.key !== key) { hm.dataset.key = key; hm.innerHTML = hltMapHtml(); hltMapPick(); }
   }
   // the held errors: still going first, then ended ("ended hh:mm", greyed) — all until the user's Clear
   var ids = {}; hltDevs().forEach(function (d) { ids[d.id] = 1; });
@@ -822,8 +957,21 @@ function bindHealth() {
   });
   var hmb = $('hmBody');
   if (hmb) hmb.addEventListener('click', function (e) {
-    var b = e.target.closest('[data-hm]'); if (!b) return;
-    hlt.mapView = b.dataset.hm; log('cabinet_map_view', { view: hlt.mapView }); renderHealth();
+    var b = e.target.closest('[data-hm]');
+    if (b) { hlt.mapView = b.dataset.hm; log('cabinet_map_view', { view: hlt.mapView }); renderHealth(); return; }
+    if (e.target.closest('[data-pickclose]')) { hlt.mapPick = null; hltMapPick(); return; }
+    if (e.target.closest('[data-pickread]') && hlt.mapPick) { hltReadOne(hlt.mapPick); return; }
+    if (e.target.closest('[data-pickclear]') && hlt.mapPick) {
+      var q = hlt.mapPick.split(':').map(Number), dv = deviceOfCard(q[0]);
+      if (dv) { log('health_clear_click', { scope: 'cabinet', cabinet: hlt.mapPick }); hltClear({ dev: dv, cab: { card: q[0], port: q[1], index: q[2] } }); }
+      return;
+    }
+    if (e.target.closest('#hmPick')) return;   // the side panel's own text: not a pick
+    var g = e.target.closest('[data-cab]');   // a cabinet: picked (its details in the side panel); empty map or the same one again: none
+    if (!g && !e.target.closest('.hm-svg')) return;
+    hlt.mapPick = g && g.dataset.cab !== hlt.mapPick ? g.dataset.cab : null;
+    if (hlt.mapPick) log('cabinet_map_pick', { cabinet: hlt.mapPick });
+    hltMapPick();
   });
   if (hmb) hmb.addEventListener('contextmenu', function (e) {   // right-click a cabinet: clear it / its processor
     var g = e.target.closest('[data-cab]'); if (!g) return;

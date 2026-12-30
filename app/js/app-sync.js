@@ -9,7 +9,7 @@
 // Depends on: app-core ($, P, ui, snapshot, saveLocal, ensureLct, fixSel), app-context-menu
 // (closeMenu), app-render (renderAll), app-health (hltErrLoad, hltErrEvent: the kept monitor errors, when loaded),
 // app-online (olMode, olWorkspace), all at run time.
-// syncStart is called from main.js.
+// syncStart is called from main.js. srvAlive / srvCover / srvCheck: the window covered while Open Nova is closed.
 // Classic script, not an ES module: modules do not load from file://, and the app must run
 // when index.html is double-clicked. Every top-level var/function in these files is one
 // shared global, so a name must be defined in exactly one file (tests/check-modules.html checks).
@@ -96,14 +96,53 @@ function pullProject() {
   }).catch(function (err) { sync.busy = false; sync.pending = true; log('sync_pull_failed', { error: String(err && err.message || err) }); });
 }
 function retryPending() { if (sync.pending) setTimeout(function () { if (sync.pending) pullProject(); }, 50); }
+// Open Nova closed (its window shut, Ctrl+C, a crash): this page must stop working, not go on looking usable (user,
+// 2026-12-18: "when the app is closed, the gui needs to stop working"). The live connection dropping starts a check; when
+// the server doesn't answer, the whole window is covered (nothing behind it takes a click or a key) until it answers
+// again, then the page reloads (the server may be a newer build; the project is the server's, nothing is lost).
+var srv = { t: null, poll: null, down: false, open: false };
+var SRV_GRACE_MS = 3000;   // a reconnect that quick (the server restarting a stream) isn't "closed"
+function srvAlive() {
+  var ctl = window.AbortController ? new AbortController() : null, to = ctl && setTimeout(function () { ctl.abort(); }, 2500);
+  return fetch('version.json', { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+    .then(function (r) { clearTimeout(to); return r.ok; }, function () { clearTimeout(to); return false; });
+}
+// Keys go to window listeners even with everything inert: stopped here first (loaded before any other binds; F5 still works).
+window.addEventListener('keydown', function (e) { if (srv.down) e.stopImmediatePropagation(); }, true);
+function srvCover(on) {
+  var c = $('srvCover');
+  Array.prototype.forEach.call(document.body.children, function (el) { if (el.id !== 'srvCover') el.inert = !!on; });
+  if (!on) { if (c) c.remove(); return; }
+  if (c) return;
+  c = document.createElement('div'); c.id = 'srvCover'; c.setAttribute('role', 'alertdialog'); c.setAttribute('aria-modal', 'true');
+  var here = /^(localhost|127\.|\[?::1)/.test(location.hostname);   // another device: its network may be the reason
+  c.innerHTML = '<div class="srv-card"><b>' + (here ? 'Open Nova is closed' : 'Open Nova isn’t answering') + '</b><p>' + (here ? 'Its window was closed, so this page can’t do anything. '
+    : 'It was closed on ' + esc(location.hostname) + ', or this device lost the network, so this page can’t do anything. ') +
+    'Start Open Nova again (Start Open Nova) — this page reconnects by itself.</p><p class="hint">Waiting for Open Nova…</p></div>';
+  document.body.appendChild(c);
+}
+function srvCheck() {
+  srv.t = null;
+  srvAlive().then(function (up) {
+    if (up || srv.open) { if (srv.down) location.reload(); return; }
+    if (!srv.down) { srv.down = true; log('server_closed', {}); srvCover(true); syncState('Open Nova is closed', 'err'); }
+    clearTimeout(srv.poll); srv.poll = setTimeout(srvCheck, 2000);
+  });
+}
 function listen() {
   if (!window.EventSource) { setInterval(pullProject, 3000); return; }   // very old browser: poll
   var es = new EventSource('api/events');
   es.onopen = function () {      // (re)connected: catch up (the project, the kept monitor errors)
+    clearTimeout(srv.t); srv.t = null; srv.open = true;
+    if (srv.down) { location.reload(); return; }   // Open Nova started again: a fresh page (maybe a newer build)
     log('sync_connected', { rev: sync.rev }); syncState('Shared'); pullProject();
     if (typeof hltErrLoad === 'function') hltErrLoad();
   };
-  es.onerror = function () { log('sync_disconnected', { state: es.readyState === 2 ? 'closed' : 'reconnecting' }); syncState('Reconnecting…', 'err'); };
+  es.onerror = function () {
+    srv.open = false;
+    log('sync_disconnected', { state: es.readyState === 2 ? 'closed' : 'reconnecting' }); syncState('Reconnecting…', 'err');
+    if (!srv.t && !srv.down) srv.t = setTimeout(srvCheck, SRV_GRACE_MS);
+  };
   es.onmessage = function (ev) {
     var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
     if (m.switch !== undefined) { if (m.switch !== sync.project && m.from !== sync.id) pullProject(); return; }   // New / Open / Remove elsewhere (ours: handled where it was asked)

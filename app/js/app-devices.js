@@ -258,8 +258,9 @@ function devPortsHtml(d, use) {
 // them all; right-click reorders or gives it to another processor, app-sections.js lctMenu).
 function devListHtml(q) {
   var h = '', shown = 0, cellsBy = allCells(), dm = lctDevMap(cellsBy);
+  var off = [];
   P.devices.forEach(function (d, k) {
-    if (typeof olShown === 'function' && !olShown(d)) return;   // online: not connected (app-online.js)
+    if (typeof olShown === 'function' && !olShown(d)) { off.push([d, k]); return; }   // online: not connected (app-online.js), listed greyed below
     var m = procModel(d.model), idx = cardsOfDevice(d), lcs = lctScreensOf(d, cellsBy, dm);
     if (q && (deviceLabel(d) + ' ' + m.name + ' ' + lcs.map(function (l) { return l.name; }).join(' ')).toLowerCase().indexOf(q) < 0) return;
     shown++;
@@ -277,6 +278,16 @@ function devListHtml(q) {
         '<span class="dv-n">' + (i + 1) + '</span><span class="tn-name">' + esc(lc.name) + '</span>' +
         (ty ? '<span class="tn-type">' + ty.kind + '</span>' : '') + '</div>';
     });
+  });
+  // in the project but not answering: greyed, with Remove at hand (user, 2026-12-30: an old H2 hidden in the project turned up
+  // in the Pre-show check, and it was nowhere to be seen here)
+  off.forEach(function (x) {
+    var d = x[0], m = procModel(d.model);
+    if (q && (deviceLabel(d) + ' ' + m.name).toLowerCase().indexOf(q) < 0) return;
+    shown++;
+    h += '<div class="tn dv-li dv-off" data-id="' + d.id + '" title="' + esc(deviceLabel(d) + ' · ' + m.name + (d.hw ? ' · ' + hwWhere(d.hw.host, d.hw.port) : '') + ' — in this project, not answering now; it shows again by itself when it answers') + '">' +
+      '<span class="dv-dot off"></span><span class="dv-li-t"><span class="tn-name">' + esc(deviceLabel(d)) + '</span><span class="dv-li-s">not connected' + (d.hw ? ' · ' + esc(d.hw.host) : '') + '</span></span>' +
+      '<button class="mini" data-offrm="' + d.id + '" title="Take it out of this project (asks first; Ctrl+Z brings it back)">Remove</button></div>';
   });
   if (!shown && q) h += '<p class="hint tn-none">No processor matches “' + esc(q) + '”.</p>';
   else if (!shown && P.devices.length) h += '<p class="hint tn-none">No processors connected.</p>';   // online (app-online.js)
@@ -330,7 +341,7 @@ function renderDevices(use) {
     var chassis = P.devices.some(function (x) { return procModel(x.model).kind === 'chassis'; });
     var nOn = P.devices.length - olGone().length;   // online: the connected ones (app-online.js)
     $('dvProjSub').textContent = (olMode() === 'online' ? 'Online · ' : 'Offline · ') + nOn + ' processor' + (nOn === 1 ? '' : 's') +
-      (realCards ? ' · ' + realCards + (chassis ? ' sending card' : ' card') + (realCards === 1 ? '' : 's') : '');
+      (realCards ? ' · ' + realCards + (chassis ? ' sending card' : ' card') + (realCards === 1 ? '' : 's') : '') + (olGone().length ? ' · ' + olGone().length + ' not connected' : '');
     $('dvProjSub').title = olMode() === 'online' ? 'Online project: Add processor lists the processors found on the network' : 'Offline project: Add processor lists the model catalogue (Tools ▸ Offline Mode)';
     $('devList').innerHTML = devListHtml(($('devSearch').value || '').trim().toLowerCase());
   }
@@ -389,14 +400,14 @@ function renderDevProps(d, use) {
     for (var p = 0; p < c.ports; p++) if (use[i + ':' + p]) n++;
     h += '<div class="dv-cr' + (i === (ui.mSender || 0) ? ' on' : '') + '">' +
       '<button class="dv-cr-go" data-act="go" data-card="' + i + '" title="Open ' + esc(cardName(i, true)) + ' in Layout">' +
-        '<b>' + (m.kind === 'chassis' ? 'Slot ' + (s + 1) : cardName(i)) + '</b><span>' + (m.kind === 'chassis' ? cardName(i) + ' · ' : '') + n + ' of ' + c.ports + ' ports used</span></button>';
+        '<b>' + (m.kind === 'chassis' ? 'Slot ' + (s + 1) : esc(cardName(i))) + '</b><span>' + (m.kind === 'chassis' ? esc(cardName(i)) + ' · ' : '') + n + ' of ' + c.ports + ' ports used</span></button>';
     if (m.kind === 'chassis') h += '<select data-act="type" data-card="' + i + '" aria-label="Output card in slot ' + (s + 1) + '" title="Output card in this slot">' +
       m.cardTypes.map(function (t) { return '<option value="' + t + '"' + (t === c.type ? ' selected' : '') + '>' + esc(OUTPUT_CARDS[t].name) + '</option>'; }).join('') + '</select>';
     else if (m.kind === 'custom') h += '<label class="dv-cr-ports" title="Ports on this card (1–' + MAX_CARD_PORTS + ')">Ports<input type="number" min="1" max="' + MAX_CARD_PORTS + '" data-act="ports" data-card="' + i + '" value="' + c.ports + '"></label>';
     if (cardHasScreen(d)) { var cs = cardScreen(i); h += '<select data-act="screen" data-card="' + i + '" aria-label="Screen of ' + esc(cardName(i, true)) + '" title="The screen this card draws on: its own, or shared with other cards">' +
       (cs ? '' : '<option value="" selected>Own screen</option>') + lctScreensOf(d).map(function (lc) { return '<option value="' + lc.id + '"' + (cs === lc ? ' selected' : '') + '>' + esc(lc.name) + '</option>'; }).join('') + '<option value="__new">New screen</option></select>'; }
     if (m.kind !== 'fixed') h += '<button class="mini" data-act="rmcard\" data-card="' + i + '"' + (need || idx.length < 2 ? ' disabled' : '') +
-      ' title="' + (need ? cardName(i) + ' has cabinets wired — move or clear its ports first' : idx.length < 2 ? 'A processor keeps at least one card (Remove processor removes it all)'
+      ' title="' + (need ? esc(cardName(i)) + ' has cabinets wired — move or clear its ports first' : idx.length < 2 ? 'A processor keeps at least one card (Remove processor removes it all)'
         : 'Remove this card; later cards move up one number') + '">×</button>';
     h += '</div>';
   });
@@ -611,7 +622,15 @@ function bindDevices() {
     ui.devMulti = []; ui.devSel = d.id;
     if (mine.length) activateCard(lc.id, on.length ? Math.min.apply(null, on) : mine[0]); else showScreen(lc.id);
   }
-  $('devList').onclick = function (e) { var s = e.target.closest('.dv-scr'); if (s) return pickScreen(s); var r = e.target.closest('.dv-li'); if (r) pick(r.dataset.id, e); };
+  $('devList').onclick = function (e) {
+    var rm = e.target.closest('[data-offrm]');
+    if (rm) {   // a processor not connected (devListHtml): out of the project, as the Device tab's fold does
+      var dv = deviceById(rm.dataset.offrm); if (!dv) return;
+      if (!procPanels(dv).n && !confirm('Remove ' + deviceLabel(dv) + ' from this project?\n\nCtrl+Z brings it back.')) return log('remove_processor', { processor: deviceLabel(dv), cancelled: true, via: 'processors list' });
+      return removeProcessor(dv);
+    }
+    if (e.target.closest('.dv-off')) return;
+    var s = e.target.closest('.dv-scr'); if (s) return pickScreen(s); var r = e.target.closest('.dv-li'); if (r) pick(r.dataset.id, e); };
   $('devList').onmousedown = function (e) { if (e.shiftKey) e.preventDefault(); };   // Shift-click picks a range, not text
   window.addEventListener('keydown', function (e) { if (e.key === 'Escape' && ui.devMulti && ui.devMulti.length && !document.querySelector('.ctx:not([hidden]), .dropmenu:not([hidden])')) devMultiClear(); });
   $('devList').oncontextmenu = function (e) {

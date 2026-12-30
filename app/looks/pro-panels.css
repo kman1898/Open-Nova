@@ -116,6 +116,9 @@
 /* the Screens / Processors views sit in the header, on the right, as in the gallery */
 :root[data-look="pro"] .panel.left { position: relative; }
 :root[data-look="pro"] .panel.left > .tree-top { padding-right: 32px; }
+/* a narrow panel: the views' buttons would cover the ⓘ (its text is the title's tooltip too) */
+:root[data-look="pro"] .panel.left > .tree-top { container-type: inline-size; }
+@container (max-width: 270px) { :root[data-look="pro"] .panel.left > .tree-top > .itip { display: none; } }
 :root[data-look="pro"] .panel.left > .tree-seg { position: absolute; top: 3px; right: 30px; z-index: 1; display: flex; width: auto; margin: 0; }
 :root[data-look="pro"] .panel.left > .tree-seg > button, :root[data-look="pro"] .panel.left > .tree-seg > button + button { flex: none; height: var(--sm-h); min-height: var(--sm-h); padding: 0 8px;
   font: 500 calc(var(--fs-s) * var(--fs, 1))/var(--sm-h) var(--f-cond); letter-spacing: .02em; }

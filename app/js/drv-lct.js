@@ -136,7 +136,10 @@ var DRV_LCT = {
     return DRV.post('lct', '/api/hw/panels', { host: d.hw.host, port: d.hw.port, chains: chains, pairs: hwPairs(d) });
   },
   detect: function (d, o) {
-    return DRV.post('lct', '/api/hw/detect', { host: d.hw.host, port: d.hw.port, known: o.known || null, pairs: o.pairs || [],
+    // expect: the cabinets the project maps per port (a chain cut short looks for the rest from the backup end, novalink._backup_tail)
+    var cells = hwPortCells(), expect = {};
+    cardsOfDevice(d).forEach(function (c, i) { Object.keys(cells).forEach(function (k) { var sp = k.split(':'); if (+sp[0] === c) expect[i + ':' + sp[1]] = cells[k].length; }); });
+    return DRV.post('lct', '/api/hw/detect', { host: d.hw.host, port: d.hw.port, known: o.known || null, pairs: o.pairs || [], expect: expect,
       cards: cardsOfDevice(d).map(function (c, i) { return { dst: i, ports: P.processors[c].ports }; }) }).then(function (r) {
       if (!r.ok) return drvResult(false, { error: r.error || 'detect failed', busy: !!r.busy });
       return drvResult(true, { cards: r.cards.map(function (c) { return { ports: c.ports || {}, error: c.error }; }) });
@@ -254,9 +257,7 @@ var DRV_LCT = {
     }
     if (action === 'gamma') {   // the helper reads the cards' grey depth first and only writes 16-bit cards (the confirmed case)
       if ((P.bitDepth || 8) !== 8) return DRV.unsupported('Gamma on NovaLCT processors with a ' + P.bitDepth + '-bit source (confirmed for 8-bit only)');
-      var prim = ports.map(function (p) { return { dst: p.card, port: p.port }; }), all = prim.slice(), seen = {};
-      prim.forEach(function (t) { seen[t.dst + ':' + t.port] = 1; });
-      hwPairs(d).forEach(function (q) { prim.forEach(function (t) { if (q.ps === t.dst && q.pp === t.port && !seen[q.bs + ':' + q.bp]) { seen[q.bs + ':' + q.bp] = 1; all.push({ dst: q.bs, port: q.bp, backupOf: [t.dst, t.port] }); } }); });   // the helper reads through it when the primary is down
+      var all = DRV_LCT.colorTargets(d, ccSplit(d, ports), true);   // per panel type: each has its own gamma top
       return DRV.post('lct', '/api/hw/gamma', { host: d.hw.host, port: d.hw.port, targets: all, gamma: value }).then(function (r) {
         var sk = (r.skipped || []).length ? ' — not on ' + r.skipped.join('; ') : '';
         return drvResult(r.ok, { error: r.error, writes: r.frames, warnings: r.skipped || [], text: r.ok ? 'Gamma ' + value + ' on ' + r.ports + ' port' + (r.ports === 1 ? '' : 's') + sk : 'Gamma failed: ' + r.error });
@@ -265,7 +266,7 @@ var DRV_LCT = {
     if (action === 'gamut') {
       var ce = gmEntry(value), g = ce ? gmBuild(ce) : DRV_LCT.GAMUT[value];   // a custom gamut: app-gamut.js
       if (!g && value !== 'original') return DRV.unsupported('That colour space on a NovaLCT processor');
-      if (g && g.error) return drvResult(false, { error: g.error });
+      if (g && g.error) return Promise.resolve(drvResult(false, { error: g.error }));
       var AG = DRV_LCT.rxAddrs(d, ports.map(function (p) { return { card: p.card, port: p.port, index: 65535 }; })), og = [{ op: 'w', dev: 0, dst: 255, port: 0, card: 0, addr: 0x0200003F, hex: '3C' }];
       AG.forEach(function (a) { og.push.apply(og, g ? DRV_LCT.rxOps([a], 0x02000130, g.m).concat(DRV_LCT.rxOps([a], 0x12009000, g.rec)) : DRV_LCT.rxOps([a], 0x02000130, 'FF')); });
       return DRV_LCT.runRx(d, og, 'Gamut ' + value);
@@ -277,18 +278,43 @@ var DRV_LCT = {
     A.forEach(function (a) { ops.push.apply(ops, DRV_LCT.rxOps([a], 0x02000001, hx).concat(DRV_LCT.rxOps([a], 0x020001E3, 'F0F0F000'))); });
     return DRV_LCT.runRx(d, ops, 'Brightness ' + value + ' %');
   },
-  // A LUT as fitted by app-lutfit.js: the Custom gamma tables (each colour its own; the helper checks every port as for gamma),
-  // then the gamut: its matrix and record as Screen Settings' gamut, or off when curves were enough. No save.
-  lutApply: function (d, ports, fit) {
-    var prim = ports.map(function (p) { return { dst: p.card, port: p.port }; }), all = prim.slice(), seen = {};
-    prim.forEach(function (t) { seen[t.dst + ':' + t.port] = 1; });
-    hwPairs(d).forEach(function (q) { prim.forEach(function (t) { if (q.ps === t.dst && q.pp === t.port && !seen[q.bs + ':' + q.bp]) { seen[q.bs + ':' + q.bp] = 1; all.push({ dst: q.bs, port: q.bp, backupOf: [t.dst, t.port] }); } }); });
-    return DRV.post('lct', '/api/hw/gamma', { host: d.hw.host, port: d.hw.port, targets: all, tables: lfTableHex(fit.tables) }).then(function (r) {
+  // The helper's colour targets (novalink.color_targets) for parts = ccSplit's [{card, port, type, cards}] (app-colorcopy.js), plus
+  // their backup ports. hint: the gamma top known from the last copy, for a card that has a LUT now.
+  colorTargets: function (d, parts, hint) {
+    var seen = {}, out = parts.map(function (p) {
+      var t = { dst: p.card, port: p.port, type: p.type, cards: p.cards }, h = hint && ccHint(d, p);
+      if (h) { t.peak = h.peak; t.kind = h.kind; } if (p.use !== undefined) t.use = p.use;
+      seen[p.card + ':' + p.port] = 1; return t;
+    });
+    hwPairs(d).forEach(function (q) { if (seen[q.ps + ':' + q.pp] === 1 && !seen[q.bs + ':' + q.bp]) { seen[q.bs + ':' + q.bp] = 2; out.push({ dst: q.bs, port: q.bp, backupOf: [q.ps, q.pp] }); } });
+    return out;
+  },
+  // Everything Open Nova changes on the cards' colours: read before the first change, and put back byte for byte (app-colorcopy.js).
+  colorCopy: function (d, parts, name) {
+    return DRV.post('lct', '/api/hw/color-copy', { host: d.hw.host, port: d.hw.port, targets: DRV_LCT.colorTargets(d, parts), name: name }).then(function (r) { return drvResult(r.ok, { error: r.error, groups: r.groups, failed: r.failed, file: r.file }); });
+  },
+  colorRestore: function (d, parts, groups, what) {
+    return DRV.post('lct', '/api/hw/color-restore', { host: d.hw.host, port: d.hw.port, targets: DRV_LCT.colorTargets(d, parts), groups: groups, parts: what }).then(function (r) { return drvResult(r.ok, { error: r.error, writes: r.frames, skipped: r.skipped, unverified: r.unverified }); });
+  },
+  // Where the cards' own gamma tables end, read from them: what lutApply scales to. -> [{dst, port, type, peak, sure, why}]
+  lutTops: function (d, parts) {
+    return DRV.post('lct', '/api/hw/gamma-top', { host: d.hw.host, port: d.hw.port, targets: DRV_LCT.colorTargets(d, parts, true) }).then(function (r) { return (r.ok && r.tops) || []; });
+  },
+  // A LUT as fitted by app-lutfit.js: the Custom gamma tables (each colour its own; the helper scales them to each card's own top and
+  // checks every port as for gamma), then the gamut matrix with NovaLCT's record, or gamut off. type: only that panel type.
+  // Ports the helper left out get no matrix either.
+  lutApply: function (d, ports, fit, type) {
+    var parts = ccSplit(d, ports, type || '');
+    return DRV.post('lct', '/api/hw/gamma', { host: d.hw.host, port: d.hw.port, targets: DRV_LCT.colorTargets(d, parts, true), tables: lfTableHex(fit.tables) }).then(function (r) {
       if (!r.ok) return drvResult(false, { error: r.error });
-      var A = DRV_LCT.rxAddrs(d, ports.map(function (p) { return { card: p.card, port: p.port, index: 65535 }; })), ops = [{ op: 'w', dev: 0, dst: 255, port: 0, card: 0, addr: 0x0200003F, hex: '3C' }];
+      var tg = []; parts.forEach(function (p) {
+        if (r.written && !r.written.some(function (w) { return w[0] === p.card && w[1] === p.port && w[2] === (p.type || ''); })) return;
+        (p.cards || [65535]).forEach(function (i) { tg.push({ card: p.card, port: p.port, index: i }); });
+      });
+      var A = DRV_LCT.rxAddrs(d, tg), ops = [{ op: 'w', dev: 0, dst: 255, port: 0, card: 0, addr: 0x0200003F, hex: '3C' }];
       var m = fit.matrix && '02' + lfHex(fit.matrix), rec = fit.matrix && lfRecord(fit.matrix);
       A.forEach(function (a) { ops.push.apply(ops, m ? DRV_LCT.rxOps([a], 0x02000130, m).concat(DRV_LCT.rxOps([a], 0x12009000, rec)) : DRV_LCT.rxOps([a], 0x02000130, 'FF')); });
-      return DRV_LCT.runRx(d, ops, 'LUT');
+      return DRV_LCT.runRx(d, ops, 'LUT').then(function (g) { g.wrote = true; g.skipped = r.skipped || []; return g; }, function (e) { return drvResult(false, { error: e.message, wrote: true }); });
     });
   },
   // What the cards hold now (read-only, /api/hw/color-read: card 0 of each port of the screen, through the backup port when
@@ -362,10 +388,18 @@ var DRV_LCT = {
       return drvResult(true, { cards: r.cards, cabinets: cabs });
     });
   },
+  // Every sending card's parameters and tables as hex, read-only (novalink.read_senders): kept beside the day's recordings
+  // too, to compare with what NovaLCT leaves on the cards (the support bundle / problem report include it).
+  readSenders: function (d) {
+    var n = (d.hw.senders || []).length || cardsOfDevice(d).length;
+    return DRV.post('lct', '/api/hw/read-senders', { host: d.hw.host, port: d.hw.port, senders: n, name: deviceLabel(d) }).then(function (r) {
+      return drvResult(r.ok, { cards: r.cards || [], file: r.file, ms: r.ms, error: r.error });
+    });
+  },
   readBackup: function (d) {
     var n = (d.hw.senders || []).length || cardsOfDevice(d).length;
-    return DRV.post('lct', '/api/hw/read-backup', { host: d.hw.host, port: d.hw.port, senders: n }).then(function (r) {
-      return drvResult(r.ok, { pairs: r.pairs || [], roles: r.deviceBackup || [], note: r.note, error: r.error });
+    return DRV.post('lct', '/api/hw/read-backup', { host: d.hw.host, port: d.hw.port, senders: n, ports: cardsOfDevice(d).slice(0, n).map(function (c) { return (P.processors[c] || {}).ports || 0; }) }).then(function (r) {
+      return drvResult(r.ok, { pairs: r.pairs || [], roles: r.deviceBackup || [], flagged: r.flagged || null, note: r.note, error: r.error });
     });
   },
   // Backup verify = LCT's "Hot Backup Verification" (docs\CAPTURE_MCTRL4K_SEND.md [R]): each sending card holding pairs is
@@ -421,6 +455,13 @@ var DRV_LCT = {
       if (DRV_LCT.extrasAt) delete DRV_LCT.extrasAt[d.id];
       return drvResult(r.ok, { hw: true, busy: !!r.busy, error: r.error, written: r.written || 0,
         text: r.ok ? 'bit-error counters cleared (0x01000076 ← 05, ' + (targets ? r.written + ' card address' + (r.written === 1 ? '' : 'es') : 'all cards') + ')' + (r.failed ? ', ' + r.failed + ' didn’t answer' : '') : 'clear failed: ' + r.error });
+    });
+  },
+  // One cabinet now (Monitor side panel ▸ Read now): card = its card on this link, n = its chain's length, backup = the pair's
+  // backup port on this link ([card, port]) or null. -> {ok, cabinet} in health's shape.
+  readCabinet: function (d, card, port, index, n, backup) {
+    return DRV.post('lct', '/api/hw/read-cabinet', { host: d.hw.host, port: d.hw.port, dst: card, cport: port, index: index, n: n, backup: backup }).then(function (r) {
+      return r.ok ? drvResult(true, { cabinet: r.cabinet }) : drvResult(false, { error: r.error || 'read failed', busy: !!r.busy });
     });
   },
   // Health; every 30 s also the bit errors / disconnects / power supplies (3 more reads per cabinet — app-health keeps

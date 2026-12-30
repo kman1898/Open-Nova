@@ -12,8 +12,8 @@
 // Never both. Linking a found device to a "Pick a model" processor (Hardware ▸ Link, an old project) sets its model from
 // what the device reports (olFit). The H web login (H login… in the Hardware card) is entered here and kept by the helper
 // on this computer only (tools/hweb.py), never in the project or the log.
-// Owns: ol, olMode, olLinked, olWorkspace, olMoveOnline, olAfterLink, olSetMode, olSame, olInProject, olHCard, olModel, olWhere, olNonLed, olCards, olTarget, olFit, olLinkHw, olAdd,
-// olFixLinked, olFoundHtml, olSearch, olAddAddress, olIsH, olWebRefresh, olChassis, hlOpen, hlSubmit, hlForget, bindOnline,
+// Owns: olGuessName, ol, olMode, olLinked, olWorkspace, olMoveOnline, olAfterLink, olSetMode, olSame, olInProject, olHCard, olModel, olWhere, olNonLed, olCards, olTarget, olFit, olLinkHw, olAdd,
+// olFixLinked, olFwHtml, olFoundHtml, olFoundList, olSearch, olAddAddress, olIsH, olWebRefresh, olChassis, hlOpen, hlSubmit, hlForget, bindOnline,
 // OL_WAIT_MS, OL_GRACE_MS, OL_RETRY_MS, olDown, olAnswers, olConn, olConnected, olShown, olShownDevices, olGone, olLcShown,
 // olPolls, olConnTick, olView, olGoneRender, olFindAgain.
 // Depends on: app-core (P, ui, $, uid, esc, toast, commit, snapshot, save), app-log (log), drv-core (DRV), app-processors
@@ -177,7 +177,9 @@ function olAdd(x) {
   if (!t.m) return toast(t.unknown ? (x && x.deviceName || 'This processor') + ' is ' + t.why : 'Can’t add ' + (x && x.deviceName || 'it') + ': ' + t.why);
   var d = t.d, pinned, before = d ? deviceLabel(d) : '';
   if (t.how === 'add') {
-    d = { id: uid(), model: t.m.key, name: newProcName(P.devices, t.m.key) };
+    // a chassis guessed from its cards isn't named after the guess (an H5 was added as "H2 2", 2026-12-29): "H series" until H login reads it
+    d = { id: uid(), model: t.m.key, name: t.m.guess ? olGuessName(P.devices) : newProcName(P.devices, t.m.key) };
+    if (t.m.guess) d.modelGuess = true;
     P.devices.push(d);
     pinned = applyCards(cardList().concat(olCards(d, t.m)));
   } else {
@@ -213,8 +215,16 @@ function olFixLinked() {
 }
 
 // ------------------------------------------------------------------ the online list (in the Add processor picker)
+function olFwHtml() {
+  var f = hw.firewall;
+  if (!f || (f.state !== 'blocked' && f.state !== 'notAllowed')) return '';
+  return '<p class="rcv-bad ol-fw" title="' + esc(f.exe || '') + '">⚠ ' + esc(f.line) + '.' + (f.fix ? '<br>' + esc(f.fix) : '') + '</p>';
+}
 function olFoundHtml() {
-  if (hw.helper === false) return '<p class="hint">The helper isn’t running, so nothing can be found. Start Open Nova’s helper (tools\\novalink.py serve), or switch to Offline to design without hardware.</p>';
+  return olFwHtml() + olFoundList();
+}
+function olFoundList() {
+  if (hw.helper === false) return '<p class="hint">The helper isn’t running, so nothing can be found. Close Open Nova and start it again (Start Open Nova), or switch to Offline to design without hardware.</p>';
   var list = (hw.found || []).filter(function (x) { return x && x.ip; }), h = '';
   list.forEach(function (x) {
     var t = olTarget(x), i = hw.found.indexOf(x), m = t.m || (t.inp ? { key: t.inp.model } : null);
@@ -247,13 +257,15 @@ function olWhy(w) {
   var plat = w.platform || (/Mac/.test(navigator.platform || '') ? 'darwin' : /Win/.test(navigator.platform || '') ? 'win32' : 'linux');
   var pr = w.problems || [], parts = [];
   var nr = pr.filter(function (p) { return p.code === 'noroute'; })[0];
-  if (plat === 'darwin') parts.push(nr ? 'macOS blocked the search: System Settings ▸ Privacy & Security ▸ Local Network ▸ allow Terminal (or Python)'
+  var fw = pr.filter(function (p) { return p.code === 'firewall'; })[0];   // the helper checked: this is the cause
+  if (fw) parts.push(fw.text.split('. Fix')[0]);
+  if (fw && plat !== 'darwin') { /* said */ } else if (plat === 'darwin') parts.push(nr ? 'macOS blocked the search: System Settings ▸ Privacy & Security ▸ Local Network ▸ allow Terminal (or Python)'
     : 'macOS Local Network permission (Privacy & Security ▸ Local Network ▸ Terminal or Python)');
   else if (plat === 'win32') parts.push('Windows Firewall blocking Python (allow it on Private and Public networks)');
   else parts.push('a firewall (ufw / firewalld) blocking UDP replies');
   var own = pr.filter(function (p) { return p.code === 'port'; }).map(function (p) { return p.text.replace(' on this computer', ''); });
   if (own.length) parts.push(own.join(', ') + ' (close NovaLCT / VMP here)');
-  var other = pr.filter(function (p) { return p.code !== 'port' && p !== nr; })[0];
+  var other = pr.filter(function (p) { return p.code !== 'port' && p !== nr && p !== fw; })[0];
   if (other) parts.push(other.text);
   var s = (w.searched || []).map(function (a) { return a.name + ' (' + a.ip + ')'; });
   return { line: 'Possible causes: ' + parts.join(' · ') + (s.length ? ' · searched ' + s.join(', ') : ''),
@@ -441,14 +453,27 @@ function olWebRefresh(d) {
   }, function () { return null; });
 }
 // The H web API named the chassis: make the processor that model when its cards fit (wiring stays), renaming an automatic name.
+function olGuessName(devs) {
+  var has = {}, n = 2; devs.forEach(function (o) { if (o.name) has[o.name] = 1; });
+  if (!has['H series']) return 'H series';
+  while (has['H series ' + n]) n++;
+  return 'H series ' + n;
+}
 function olChassis(d) {
   var k = d.hw && d.hw.web && hwModelKey(d.hw.web.modelId), m = k && PROC_MODELS[k];
+  if (m && k === d.model && d.modelGuess) {   // the guess was right: the real name now
+    delete d.modelGuess;
+    if (/^H series( \d+)?$/.test(d.name || '')) d.name = newProcName(P.devices.filter(function (o) { return o !== d; }), k);
+    log('h_chassis_from_web', { processor: deviceLabel(d), to: m.name, guess: 'right' }); commit(); renderAll();
+    return true;
+  }
   if (!m || m.kind !== 'chassis' || k === d.model) return false;
   var idx = cardsOfDevice(d);
   if (idx.length > m.slots || idx.some(function (i) { return P.processors[i].type && m.cardTypes.indexOf(P.processors[i].type) < 0; })) return false;
-  var old = procModel(d.model).name, auto = !d.name || d.name === old || new RegExp('^' + old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' \\d+$').test(d.name) || /^Processor \d+$/.test(d.name);
+  var old = procModel(d.model).name, auto = !d.name || d.name === old || new RegExp('^' + old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' \\d+$').test(d.name) || /^Processor \d+$/.test(d.name) || /^H series( \d+)?$/.test(d.name);
   if (auto) d.name = newProcName(P.devices.filter(function (o) { return o !== d; }), k);
   log('h_chassis_from_web', { processor: deviceLabel(d), from: old, to: m.name });
+  delete d.modelGuess;
   setProcessorModel(d, k);   // commits, renders, toasts "H2 → H5"
   return d.model === k;
 }

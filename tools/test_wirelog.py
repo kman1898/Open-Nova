@@ -335,5 +335,188 @@ ok(wirelog.reg_name(0, 0x02000100) == 'MasterOrSlaveNew16Addr' and wirelog.reg_n
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wireshark', 'novastar.lua'), encoding='utf-8') as fh: lua = fh.read()
 ok('NAMES[0][0x02000100] = "MasterOrSlaveNew16Addr"' in lua and 'New32)Addr' not in lua and 'novastar.echo' in lua, 'the Wireshark plug-in carries the same names and marks echoes (python tools/build_wireshark.py)')
 
+# ---- packets that overtake each other, and packets the capture doesn't have (the H's web page over a busy link, 2026-12-17)
+def web_cap(order, lose=(), dt=0.001):
+    """Four calls on one kept-open connection; the 2nd answer is 60 000 bytes in 1 400-byte segments. order(list) re-orders the
+    answer's segments; lose = the numbers of those the capture misses."""
+    c = struct.pack('<IHHiIII', 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1); t, sq, sa = 20.0, 1, 1
+    for k in range(4):
+        q = b'{"deviceId":0,"k":%d}' % k
+        rq = b'POST /api/layer/read%d HTTP/1.1\r\nHost: h\r\nContent-Length: %d\r\n\r\n' % (k, len(q)) + q
+        c += tcp4(t, PC, MXIP, 52000, 80, sq, rq); sq += len(rq); t += 1
+        body = b'{"k":%d,"pad":"' % k + b'x' * (60000 if k == 1 else 10) + b'"}'
+        an = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n' % len(body) + body
+        seg = [(sa + i, an[i:i + 1400]) for i in range(0, len(an), 1400)]; sa += len(an)
+        if k == 1: seg = order([s for i, s in enumerate(seg) if i not in lose])
+        for s, b in seg: c += tcp4(t, MXIP, PC, 80, 52000, s, b); t += dt
+        t += 1
+    r = wirelog.from_capture(c)
+    return [x for x in r if x['kind'] == 'http'], [x for x in r if x['kind'] == 'err']
+def swap(s):   # every pair swapped, and one segment 20 places late
+    s = [x for i in range(0, len(s), 2) for x in reversed(s[i:i + 2])]; return s[:4] + s[5:25] + [s[4]] + s[25:]
+def good(x, k): return x['status'] == 200 and x['url'].endswith('/read%d' % k) and not x.get('incomplete') and ('"k":%d' % k) in json.dumps(x['resp']).replace('\\', '')
+w, e = web_cap(lambda s: s)
+ok(len(w) == 4 and all(good(x, k) for k, x in enumerate(w)) and not e, 'four calls in order: whole (the check itself)')
+w, e = web_cap(swap)
+ok(len(w) == 4 and all(good(x, k) for k, x in enumerate(w)) and not e, 'packets that overtake each other are put in order: no gap, every answer whole')
+w, e = web_cap(lambda s: s, lose=(7, 8, 20))
+ok([x['status'] for x in w] == [200] * 4 and [bool(x.get('incomplete')) for x in w] == [False, True, False, False] and good(w[2], 2) and good(w[3], 3) and len(e) == 2,
+   'packets missing inside an answer: that one is marked incomplete, the next ones are whole (%s)' % [x['error'] for x in e])
+w, e = web_cap(lambda s: s, lose=(0,))
+ok(len(w) == 4 and good(w[0], 0) and w[1]['status'] is None and 'missing' in w[1].get('error', '') and good(w[2], 2) and good(w[3], 3),
+   'the start of an answer missing: that call says so, and the next answers stay with their own calls')
+w, e = web_cap(lambda s: s, lose=range(30, 99))
+ok(len(w) == 4 and good(w[0], 0) and w[1].get('incomplete') and good(w[2], 2) and good(w[3], 3), 'the end of an answer missing: the same')
+w, e = web_cap(lambda s: s, lose=(7,), dt=0.2)
+ok(len(w) == 4 and good(w[3], 3) and len(e) == 1 and [x['seq'] for x in w] == sorted(x['seq'] for x in w), 'a slow connection: a missing packet is given up after %g s' % wirelog.AHEAD_S)
+ok(wirelog.headers_of({'Sec-WebSocket-Protocol': 'tok-1'}) == {'Sec-WebSocket-Protocol': '<hidden>'}, 'a token in Sec-WebSocket-Protocol is hidden')
+
+# ---- an error reply that names data it doesn't carry (an H2 asked about a sending card its port hasn't got; tester PC
+# 2026-12-18: reading 20 + n took the next reply's first bytes, every reply after it was lost or junk, and the H2 showed
+# as "not known" every other search)
+import socket, struct as _st, threading as _th
+def _rep(serial, dst, status, data, ln=None):
+    h = bytes([0xAA, 0x55, status, serial, dst, 0xFE, 0, 0]) + _st.pack('<HBBIH', 0, 0, 0, 2, len(data) if ln is None else ln) + data
+    return h + _st.pack('<H', (0x5555 + sum(h[2:])) & 0xFFFF)
+ERR = _rep(1, 1, 1, b'', ln=2)            # status 1, "2 bytes" named, none carried: 20 bytes
+GOOD = _rep(2, 0, 0, b'\x46\x7b')         # ModelID 0x7B46
+ok(len(ERR) == 20 and wirelog.frame_len(ERR + GOOD) == 20 and wirelog.frame_len(GOOD + ERR) == 22 and wirelog.frame_len(GOOD[:21]) is None,
+   'frame_len: an error reply without its data is 20 bytes; a normal reply 20 + data; a part frame waits')
+sp = wirelog.split_frames(ERR + GOOD + ERR)
+ok([len(f) for k, f in sp if k] == [20, 22, 20] and all(k for k, _ in sp), 'split_frames: error, reply, error, nothing stray %s' % [len(f) for _, f in sp])
+d, data = wirelog.decode(ERR)
+ok(d['status'] == 1 and data == b'' and not d.get('badsum'), 'decode: the short error reply, its checksum right')
+# the same through a real TCP link (novalink.TcpLink): S1 is answered late, in one piece with S2's answer
+import novalink   # noqa: E402
+srv = socket.socket(); srv.bind(('127.0.0.1', 0)); srv.listen(1); port = srv.getsockname()[1]
+def h2():
+    c, _ = srv.accept(); got = b''
+    while got.count(b'\x55\xAA') < 2: got += c.recv(4096)          # S1 (no answer yet), then S2
+    c.sendall(ERR + GOOD); time.sleep(0.5); c.close()
+_th.Thread(target=h2, daemon=True).start()
+L = novalink.TcpLink('127.0.0.1', port, 0.3); L.late = True
+try: L.read(0, 1, 0, 0, 2, 2); first = 'answered'
+except novalink.LinkError as e: first = str(e)
+try: mid = L.read(0, 0, 0, 0, 2, 2)
+except novalink.LinkError as e: mid = str(e)
+ok('timeout' in first and mid == b'\x46\x7b', 'TcpLink: the late short error reply is taken whole, the next read gets its 46 7B (%r, %r)' % (first, mid))
+L.s.close(); srv.close()
+
+# ---- Windows' pktmon on Wi-Fi (tester PC 2026-12-18): the pcap says Ethernet, the packets are 802.11 data frames (LLC /
+# SNAP) or bare IPv4; and a web port is never searched for NovaStar frames (an H page's compressed script gave junk)
+def _ip4(src, dst, sp, dp, seq, payload, flags=0x18):
+    tcp = _st.pack('>HHIIBBHHH', sp, dp, seq, 0, 5 << 4, flags, 65535, 0, 0) + payload
+    ip = _st.pack('>BBHHHBBH4s4s', 0x45, 0, 20 + len(tcp), 1, 0, 64, 6, 0, bytes(map(int, src.split('.'))), bytes(map(int, dst.split('.')))) + tcp
+    return ip
+def _pcap1(pkts):
+    out = _st.pack('<IHHiIII', 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)   # linktype 1 = "Ethernet"
+    for i, pk in enumerate(pkts): out += _st.pack('<IIII', 1000 + i, 0, len(pk), len(pk)) + pk
+    return out
+PC, PR = '10.20.30.200', '10.20.30.15'
+req = bytes.fromhex('55aa0001fe000000000000000200000002005856')                        # a ModelID read
+wifi = b'\x08\x01\x00\x00' + b'\x01' * 18 + b'\x00\x00' + wirelog.SNAP_IP + _ip4(PC, PR, 50000, 5201, 1, req)   # 802.11 data
+qos = b'\x88\x01\x00\x00' + b'\x01' * 18 + b'\x00\x00\x00\x00' + wirelog.SNAP_IP + _ip4(PR, PC, 5201, 50000, 1,
+       bytes.fromhex('aa55000100fe000000000000020000000200467b1957'))                 # 802.11 QoS data: the reply
+raw = _ip4(PC, PR, 50000, 5201, 1 + len(req), req[:3] + bytes([2]) + req[4:])          # bare IPv4 (serial 2; sum not fixed: raw)
+junkweb = _ip4(PR, PC, 80, 50010, 7, b'\x1f\x8b' + bytes.fromhex('aa55000100fe000000000000020000000200467b1957') + b'zz')
+recs = wirelog.from_capture(_pcap1([wifi, qos, raw, junkweb]))
+tg = [r for r in recs if r['kind'] == 'tg']
+ok(len(tg) >= 2 and tg[0]['dir'] == 'tx' and tg[0]['link'] == PR + ':5201' and any(r['dir'] == 'rx' for r in tg)
+   and not any(r['kind'] == 'mark' and 'not IPv4' in r.get('text', '') for r in recs),
+   'pktmon Wi-Fi: 802.11 data and QoS frames under "Ethernet" are decoded (%d NovaStar frames)' % len(tg))
+ok(any(r.get('d', {}).get('serial') == 2 for r in tg), 'pktmon: a bare IPv4 packet under "Ethernet" is decoded too')
+ok(not any(r['kind'] in ('tg', 'junk') and r.get('link', '').endswith(':80') for r in recs), 'a web port (80) is never searched for NovaStar frames')
+
+# ---- bugs found in the audit of 2026-12-21
+def _wr(serial, addr, data):                       # a NovaLCT write to the receiving cards
+    h = bytes([0x55, 0xAA, 0, serial, 0xFE, 0, 1, 0]) + _st.pack('<HBBIH', 0xFFFF, 1, 0, addr, len(data)) + data
+    return h + _st.pack('<H', (0x5555 + sum(h[2:])) & 0xFFFF)
+def _cap(chunks, sp=50000, dp=5201, seq0=1):       # one direction, segments in order
+    seq, out = seq0, []
+    for c in chunks: out.append(_ip4(PC, PR, sp, dp, seq, c)); seq += len(c)
+    return out
+tgs = lambda rs: [r for r in rs if r['kind'] == 'tg']
+def false_head(n): return b'\x55\xAA\x00\x09\xFE\x00\x01\x00\xFF\xFF\x01\x00\x00\x00\x00\x02' + _st.pack('<H', n)
+
+# a capture that joins in the middle of a frame: 55 AA in its data claims 60 000 bytes; no good frame after it may be lost
+many = [_wr(i % 250, 0x02000001, bytes([i % 256])) for i in range(400)]
+for n in (60000, 30):
+    r = wirelog.from_capture(_pcap1(_cap([false_head(n) + b'\x00\x01'] + many)))
+    good = [x for x in tgs(r) if not x['d'].get('badsum')]
+    ok(len(good) == 400 and len(tgs(r)) == 400, 'a false header claiming %d bytes: all 400 frames after it are read (%d, %d bad)' % (n, len(good), len(tgs(r)) - len(good)))
+# a frame whose checksum is wrong is still reported, followed by a good frame, by nothing, by a gap
+bad = bytearray(_wr(9, 0x02000001, b'\x40')); bad[-1] ^= 0xFF; bad = bytes(bad)
+def sums(chunks): return [bool(x['d'].get('badsum')) for x in tgs(wirelog.from_capture(_pcap1(chunks)))]
+ok(sums(_cap([bad, many[1], many[2]])) == [True, False, False] and sums(_cap([bad + many[1]])) == [True, False], 'a bad checksum followed by a good frame: reported as bad, the good one read')
+ok(sums(_cap([many[1], bad])) == [False, True], 'a bad checksum at the end of the capture: reported')
+part = many[3][:12]                                  # what follows inside the bad one's length looks like a frame's start
+trick = bytearray(_wr(9, 0x02000001, b'\x00' * 8 + many[3])); trick[-1] ^= 0xFF; trick = bytes(trick)
+ok(sums(_cap([trick[:-3], trick[-3:]] + many[1:3])) == [False, False, False], 'a good frame inside a bad one\'s length is the one read')
+half = bytearray(_wr(9, 0x02000001, b'\x00' * 4 + part)); half[-1] ^= 0xFF; half = bytes(half)
+p2 = _cap([half]) + [_ip4(PC, PR, 50000, 5201, 1 + len(half) + 500, many[4])] + _cap([many[5]] * 3, seq0=1 + len(half) + 500 + len(many[4]))
+ok(sums(p2) == [True] + [False] * 4, 'a bad frame waiting when a gap comes is reported before the gap (%s)' % sums(p2))
+big = _wr(7, 0x05000000, bytes(range(256)) * 160)
+ok(sums(_cap([big[i:i + 1400] for i in range(0, len(big), 1400)] + many[:3])) == [False] * 4, 'a 40 KB frame in 1 400-byte segments: one frame')
+
+# the same ports used again by a new connection whose numbers start lower: its frames are not "old" bytes
+def conn(isn, frames, sp=50000, syn=True):
+    out = [_ip4(PC, PR, sp, 5201, isn, b'', 0x02), _ip4(PR, PC, 5201, sp, isn + 7, b'', 0x12)] if syn else []
+    return out + _cap(frames, sp=sp, seq0=isn + 1)
+r = wirelog.from_capture(_pcap1(conn(900000, many[:5]) + conn(1000, many[5:10])))
+ok(len(tgs(r)) == 10 and not [x for x in r if x['kind'] == 'err'], 'ports used again after a SYN: all 10 frames, no gap (%d)' % len(tgs(r)))
+c1 = conn(5000, many[:3])
+r = wirelog.from_capture(_pcap1(c1 + [c1[0], c1[1]] + _cap(many[3:5], seq0=5001 + sum(map(len, many[:3])))))
+ok(len(tgs(r)) == 5, 'the same SYN seen again (a retransmission, a second adapter) changes nothing')
+def web1(isn, path, answer=True):
+    q = b'GET /%s HTTP/1.1\r\nHost: h\r\n\r\n' % path; a = b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'
+    return [_ip4(PC, PR, 50020, 80, isn, b'', 0x02), _ip4(PR, PC, 80, 50020, isn + 9, b'', 0x12), _ip4(PC, PR, 50020, 80, isn + 1, q)] + ([_ip4(PR, PC, 80, 50020, isn + 10, a)] if answer else [])
+r = [x for x in wirelog.from_capture(_pcap1(web1(90000, b'one', False) + web1(100, b'two'))) if x['kind'] == 'http']
+ok([(x['url'].rsplit('/', 1)[1], x['status']) for x in r] == [('one', None), ('two', 200)], 'HTTP on ports used again: the answer goes to the new call (%s)' % [(x['url'], x['status']) for x in r])
+
+# WebSocket after a gap: reading goes on at whole frames, bytes in between are not taken for a frame of petabytes
+def ws(op, pl, mask=b''):
+    n = len(pl); h = bytes([0x80 | op]) + (bytes([n | (0x80 if mask else 0)]) if n < 126 else bytes([126 | (0x80 if mask else 0)]) + _st.pack('>H', n) if n < 65536 else bytes([127]) + _st.pack('>Q', n))
+    return h + mask + (bytes(x ^ mask[i % 4] for i, x in enumerate(pl)) if mask else pl)
+up = b'GET /ws HTTP/1.1\r\nUpgrade: websocket\r\n\r\n'; sw = b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n'
+def wscap(tail, client=()):
+    out, s = [_ip4(PC, PR, 50030, 8001, 1, up), _ip4(PR, PC, 8001, 50030, 1, sw)], 1 + len(sw)
+    for x in tail:
+        if isinstance(x, int): s += x; continue            # bytes the capture misses
+        out.append(_ip4(PR, PC, 8001, 50030, s, x)); s += len(x)
+    c = 1 + len(up)
+    for x in client: out.append(_ip4(PC, PR, 50030, 8001, c, x)); c += len(x)
+    return [x for x in wirelog.from_capture(_pcap1(out)) if x['kind'] == 'ws']
+long = ws(1, b'x' * 9000)
+r = wscap([ws(1, b'{"a":1}'), long[:3000], 3000, long[6000:7400], b'\x82\xff' + b'\xee' * 1000, ws(1, b'{"b":2}'), ws(1, b'{"c":3}') + ws(9, b'')], [ws(1, b'{"q":1}', b'abcd')])
+ok([x.get('text') for x in r if x['op'] == 1] == ['{"a":1}', '{"b":2}', '{"c":3}', '{"q":1}'], 'WebSocket: after a gap the next whole frames are read, a masked one too (%s)' % [x.get('text', '')[:20] for x in r])
+t0 = time.time(); wl = wirelog._CapHttp([]); f = {}; key = (('10.20.30.200', 50031), ('10.20.30.15', 8001))
+wl.feed(f, *key, up, 1.0); g = {}; wl.feed(g, *key[::-1], sw, 1.1)
+m16 = ws(2, b'\x00' * (16 << 20))
+for i in range(0, len(m16), 1400): wl.feed(g, *key[::-1], m16[i:i + 1400], 2.0)
+t1 = time.time() - t0
+ok(wl.out[-1]['kind'] == 'ws' and wl.out[-1]['n'] == 16 << 20 and t1 < 8, 'WebSocket: a 16 MB message in 1 400-byte segments is read without copying it at each (%.1f s)' % t1)
+wl.gap(g); wl.feed(g, *key[::-1], ws(2, b'z' * 70000)[:1400], 3.0)
+ok(g['h']['lost'] and not g['h']['buf'], 'WebSocket: nothing is kept while out of step')
+
+# the Wireshark export of a long web session: more calls than local ports
+http = [{'seq': i, 't': 1000 + i / 100, 'kind': 'http', 'link': PR + ':80', 'method': 'GET', 'url': 'http://%s:80/x%d' % (PR, i), 'req': None, 'status': 200, 'resp': None, 'ms': 1} for i in range(1, 60001)]
+lk = {'seq': 0, 't': 999.0, 'kind': 'tg', 'link': PR + ':5201', 'dir': 'tx', 'hex': many[0].hex()}
+try: pc = wirelog.to_pcap([lk] + http); err = ''
+except Exception as e: pc = b''; err = '%s: %s' % (type(e).__name__, e)
+ports, o = set(), 24
+while o < len(pc):
+    n = _st.unpack_from('<I', pc, o + 8)[0]; ports.add(_st.unpack_from('!HH', pc, o + 16 + 34)); o += 16 + n
+ok(not err and len(ports) == 2 * (65536 - 20000) - 1, 'to_pcap: 60 000 HTTP calls, local ports go round again, never on the frame link\'s own (%s)' % (err or len(ports)))
+back = [x for x in wirelog.from_capture(wirelog.to_pcap([lk] + http[:20000])) if x['kind'] == 'http']
+ok(len(back) == 20000 and all(x['status'] == 200 for x in back), 'to_pcap: 20 000 calls read back, each with its answer (%d)' % len(back))
+
+# a text no UTF-8 file takes (half a surrogate pair): written escaped, and what follows is written too
+n0 = wirelog.status()['seq']
+wirelog.record('mark', text='name \ud83d end', source='test'); wirelog.record('mark', text='after it', source='test')
+ok(wirelog.write_error() is None, 'half a surrogate pair in a text is no write error (%s)' % wirelog.write_error())
+with open(wirelog._st['file'], encoding='utf-8') as fh: tail = [json.loads(x) for x in fh.read().splitlines()[-2:]]
+ok([x['text'] for x in tail] == ['name \ud83d end', 'after it'] and tail[0]['seq'] > n0, 'it is in the recording as it was, and so is the next record')
+ok(wirelog.to_pcap(tail)[:4] == b'\xd4\xc3\xb2\xa1', 'it exports to Wireshark too')
+
 print('\n%d failed' % len(fails) if fails else '\nAll passed')
 sys.exit(1 if fails else 0)

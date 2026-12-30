@@ -228,6 +228,10 @@ $script:idx = @{ current = ''; projects = (New-Object Collections.ArrayList) }
 $script:revs = @{}
 
 function Get-Ms { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+function Test-ProjBody([byte[]]$b) {   # a whole JSON object
+    if (-not $b -or $b.Length -lt 2) { return $false }
+    try { return ($jss.DeserializeObject([Text.Encoding]::UTF8.GetString($b).TrimStart([char]0xFEFF)) -is [Collections.IDictionary]) } catch { return $false }
+}
 function Get-CleanName([string]$s) {
     $s = ($s -creplace '[\x00-\x1f\x7f]', '').Trim()
     if ($s.Length -gt 120) { $s = $s.Substring(0, 120) }
@@ -641,6 +645,10 @@ function Handle($c) {
             $body = New-Object byte[] $len
             [Array]::Copy($data, $bodyStart, $body, 0, $len)
             $from = ($hdr['x-client'] -replace '[^A-Za-z0-9_-]', '')
+            if (-not (Test-ProjBody $body)) {   # an empty or cut-off save must never replace the good project
+                Write-Log 'project_save_refused' ([ordered]@{ why = 'not a project (empty or cut off)'; bytes = $len; from = $from; ip = $ip })
+                Send-Response $c.client 400 'Bad Request' 'text/plain' ($ascii.GetBytes('not a project')); return $true
+            }
             $want = ([string]$hdr['x-project']).Trim()
             $name = Get-CleanName ([Uri]::UnescapeDataString([string]$hdr['x-project-name']))
             $mode = $(if ([string]$hdr['x-project-mode'] -ceq 'online' -or [string]$hdr['x-project-mode'] -ceq 'offline') { [string]$hdr['x-project-mode'] } else { '' })
@@ -690,7 +698,7 @@ function Handle($c) {
             $body = New-Object byte[] $len
             [Array]::Copy($data, $bodyStart, $body, 0, $len)
             $k = 0; while ($k -lt $len -and (9, 10, 11, 12, 13, 32) -contains $body[$k]) { $k++ }
-            if ($k -ge $len -or $body[$k] -ne 123) { Send-Json $c.client 400 'Bad Request' ([ordered]@{ ok = $false; error = 'the project must be JSON' }); return $true }
+            if ($k -ge $len -or $body[$k] -ne 123 -or -not (Test-ProjBody $body)) { Send-Json $c.client 400 'Bad Request' ([ordered]@{ ok = $false; error = 'the project must be JSON' }); return $true }
             $id = New-ProjId; Write-PFile (Get-PFile $id) $body; $script:revs[$id] = 1
             [IO.File]::WriteAllText((Get-PFile $id '.rev'), '1')
             $md = $(if ([string]$q['mode'] -ceq 'online' -or [string]$q['mode'] -ceq 'offline') { [string]$q['mode'] } else { Get-ModeIn $body })
@@ -811,6 +819,12 @@ function Handle($c) {
         [IO.File]::WriteAllBytes($path, $body)
         Send-Response $c.client 204 'No Content' $null $null
         return $true
+    }
+    # projects and logs are never served as files; the upload link and unlock data stay in the helper
+    if ($rel -match '^(data|data-home)(/|$)') { Send-Response $c.client 404 'Not Found' 'text/plain' ($ascii.GetBytes('Not found')); return $true }
+    if ($method -eq 'GET' -and $rel -eq 'version.json' -and (Test-Path -LiteralPath $path -PathType Leaf)) {
+        $v = $jss.DeserializeObject([IO.File]::ReadAllText($path, $utf8)); [void]$v.Remove('reportUpload'); [void]$v.Remove('unlock')
+        Send-Response $c.client 200 'OK' 'application/json' ($utf8.GetBytes($jss.Serialize($v))); return $true
     }
     if (($method -eq 'GET' -or $method -eq 'HEAD') -and $path.StartsWith($root) -and (Test-Path -LiteralPath $path -PathType Leaf)) {
         $ext = [IO.Path]::GetExtension($path).ToLower()

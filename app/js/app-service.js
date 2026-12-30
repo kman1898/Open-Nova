@@ -147,6 +147,7 @@ function svRun() {
   if (!hwBegin('service')) return;
   sv.busy = true; svRender();
   log('hw_service', { processor: deviceLabel(d), action: act, level: level || undefined, target: d.hw.host });
+  if (act === 'factory') first = first.then(function () { return hcMake(d, 'Before factory reset'); }).then(null, function () { /* the reset was already confirmed with RESET */ });
   return first.then(function () {
     return act === 'restart' ? x.restart(d) : act === 'factory' ? x.factoryReset(d, level) : x.restartPanels(d);
   }).then(function (r) { return r; }, function (e) { return { ok: false, error: e.message }; }).then(function (r) {
@@ -154,6 +155,7 @@ function svRun() {
     log('hw_service_done', { processor: deviceLabel(d), action: act, ok: r.ok, error: r.error });
     if (r.ok && act !== 'panels') {   // what Open Nova knew about it is stale now
       hwForget(d); if (hw.applied) liveSet(d, undefined);
+      (P.lct || []).forEach(function (lc) { var ap = scrApplied(d, lc); Object.keys(ap).forEach(function (k) { delete ap[k]; }); }); scrAppliedStore();
       if (hw.unsaved && hw.unsaved[d.id]) { delete hw.unsaved[d.id]; hwUnsavedStore(); if (typeof renderUnsaved === 'function') renderUnsaved(); }
     }
     toast(deviceLabel(d) + ': ' + (r.ok ? r.text || 'done' : r.error || 'failed') + (r.ok && act === 'factory' ? ' — send the layout again when it is back' : ''));

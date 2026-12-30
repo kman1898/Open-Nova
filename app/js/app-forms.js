@@ -119,7 +119,7 @@ function bindForms() {
   onScr('wMax', function (s, v) { s.wiring.max = Math.max(0, int(v, 0)); });
   onScr('wSender', function (s, v) { s.wiring.sender = int(v, 0); });
   onScr('wPort', function (s, v) { s.wiring.port = Math.max(0, int(v, 1) - 1); });
-  $('mSender').onchange = function () { ui.mSender = int($('mSender').value, 0); renderAll(); };
+  $('mSender').onchange = function () { ui.mSender = int($('mSender').value, 0); if ((ui.mPort || 0) >= (P.processors[ui.mSender] || {}).ports) ui.mPort = 0; renderAll(); };
   $('mPort').onchange = function () { ui.mPort = Math.max(0, int($('mPort').value, 1) - 1); renderAll(); };
   $('lctName').addEventListener('change', function () {
     var lc = lctById(ui.viewScreen), v = $('lctName').value.trim();

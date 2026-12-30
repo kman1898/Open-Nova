@@ -17,7 +17,7 @@
 //     protocol processors, all five on VX Pro; low latency only where it was seen live (LCT's two switches).
 //   - Low latency (sending card) is checked first on every port pair of the screen (LCT only checks the first two,
 //     docs\COLOR_BRIGHTNESS.md §6.9): each port must feed its own columns; touching is fine. On failure nothing is sent.
-// Owns: SCR_FIELDS, SCR_GAMUTS, SCR_APPLIED_KEY, scr, scrLc, scrColor, scrWanted, scrDevices, scrKey, scrApplied, scrAppliedStore, scrRead,
+// Owns: SCR_FIELDS, SCR_GAMUTS, SCR_APPLIED_KEY, scr, scrLc, scrColor, scrWanted, scrDevices, scrKey, scrApplied, scrAppliedStore, scrRead, scrFromLive, scrFromOutside,
 // scrLowLatencyCheck, scrSupports, scrChanges, scrApply, scrApplyScreens, scrLive, scrRevert, scrSet, scrThumb, scrThumbSvg, SCR_PRIM, scrVisHtml, scrTargetHtml, renderScreenTab, bindScreen.
 // Depends on: app-core (P, ui, $, esc, fmt, toast, commit), app-log (log), app-geometry (allCells), app-capacity
 // (portColor, capacity), app-processors (deviceOfCard, cardsOfDevice, deviceLabel, procModel), app-hardware (hw),
@@ -81,7 +81,7 @@ function scrDevices(lc) {
       var d = deviceOfCard(c.sender); if (!d) return;
       var e = by[d.id] || (by[d.id] = { d: d, ports: [], seen: {}, cells: 0 });
       var card = cardsOfDevice(d).indexOf(c.sender), k = card + ':' + c.port;
-      if (!e.seen[k]) { e.seen[k] = 1; e.ports.push({ card: card, port: c.port }); }
+      if (!e.seen[k]) { e.seen[k] = 1; e.ports.push({ card: card, port: c.port, lc: lc.id }); }
       e.cells++;
     });
   });
@@ -128,6 +128,40 @@ function scrRead(lc) {
       scr.keepForm = !!using; renderScreenTab(); scr.keepForm = false;   // a control being used stays put
     });
   }));
+}
+// NovaLCT's own values while Open Nova keeps off the processor (user, 2026-12-18: "I would assume that we would have feedback
+// in our app while LCT is running"): the helper reads them from NovaLCT's traffic (tools/livestate.py; app-hardware.js
+// hwLivePoll). st.raw = the card bytes 0x02000000 +0..+4 seen so far (null = not seen): read as a colour read
+// (DRV_LCT.colorOf), each field only once it has been seen; they become the processor's applied values, as scrRead does.
+function scrFromLive(d, st) {
+  scr.liveRaw = scr.liveRaw || {};
+  var prev = scr.liveRaw[d.id] || [], b = (st.raw || []).map(function (v, i) { return v === null || v === undefined ? (prev[i] === undefined ? null : prev[i]) : v; });
+  scr.liveRaw[d.id] = b;
+  var hex = b.map(function (v) { return ('0' + ((v || 0) & 255).toString(16)).slice(-2); }).join('');
+  var c = DRV_LCT.colorOf({ hex: hex, gamut: null, record: null, src: null }), vals = {};
+  if (b[1] !== null) vals.brightness = c.v.brightness;
+  if (b[0] !== null && c.v.gamma !== null) vals.gamma = c.v.gamma;
+  if (b[2] !== null && b[3] !== null && b[4] !== null && c.v.colorTemp !== null) vals.colorTemp = c.v.colorTemp;
+  scrFromOutside(d, vals, (st.how === 'set' ? 'set in ' : 'read by ') + (st.by || 'NovaLCT'), st);
+}
+// Values another program shows for processor d (NovaLCT's traffic, an H's own web page) -> its applied values, as scrRead.
+function scrFromOutside(d, vals, note, st) {
+  if (!Object.keys(vals).length) return;
+  (P.lct || []).forEach(function (lc) {
+    if (!scrDevices(lc).some(function (e) { return e.d === d; })) return;
+    var key = scrKey(d, lc), ap = scrApplied(d, lc), rd = scr.read[key] || (scr.read[key] = { values: {}, notes: {}, mixed: [] });
+    Object.keys(vals).forEach(function (k) {
+      var f = scrField(k), s2 = scr.live[d.id + '|' + lc.id + '|' + k];
+      if (!f || !scrSupports(d, f) || (s2 && s2.busy)) return;
+      ap[k] = vals[k]; rd.values[k] = vals[k]; rd.notes[k] = note;
+    });
+    rd.at = Date.now(); rd.error = '';
+  });
+  scrAppliedStore();
+  log('screen_live', { device: deviceLabel(d), values: vals, from: note });
+  if (ui.tab !== 'screen') return;
+  var a = document.activeElement, using = a && a.closest && a.closest('#scForm') && /^(INPUT|SELECT)$/.test(a.tagName);
+  scr.keepForm = !!using; renderScreenTab(); scr.keepForm = false;
 }
 // Read back: ask the processors again and show, setting by setting, what is set here against what they hold.
 function scrReadBack() {
@@ -249,9 +283,8 @@ function scrApplyScreens(lcs, title) {
       p.send.forEach(function (s) {
         chain = chain.then(function () {
           var call;   // a driver that throws (or lacks the call) counts as refused, never leaves Apply stuck
-          try { call = s.f.cap === 'll' ? drv.lowLatency(p.d, s.f.which, !!s.v, p.e.ports) : drv.screenSet(p.d, s.f.act, s.v, p.e.ports); }
-          catch (e) { call = Promise.resolve({ ok: false, error: e.message }); }
-          return call.then(function (r) { return r; }, function (e) { return { ok: false, error: 'helper: ' + e.message }; }).then(function (r) {
+          call = ccBefore(p.d, lc, s.f.act || s.f.k).then(function (no) { return no ? { ok: false, error: no } : s.f.cap === 'll' ? drv.lowLatency(p.d, s.f.which, !!s.v, p.e.ports) : drv.screenSet(p.d, s.f.act, s.v, p.e.ports); });
+          return Promise.resolve(call).then(function (r) { return r; }, function (e) { return { ok: false, error: 'helper: ' + e.message }; }).then(function (r) {
             var ek = p.d.id + '|' + lc.id + '|' + s.f.k;
             if (r.ok) { ap[s.f.k] = s.v; w.okKeys[s.f.k] = 1; any = true; delete scr.errors[ek]; }
             else { w.failed[s.f.k] = 1; scr.errors[ek] = r.error || 'refused'; msgs.push(deviceLabel(p.d) + ': ' + s.f.label + ' — ' + (r.error || 'refused')); }
@@ -298,7 +331,7 @@ function scrLive(k, v) {
     (function pump() {
       var job = st.next; st.next = null; if (!job) { st.busy = false; return; }
       st.busy = true; st.cur = job.v;
-      var call; try { call = DRV.of(d).screenSet(d, f.act, job.v, job.ports); } catch (x) { call = Promise.resolve({ ok: false, error: x.message }); }
+      var call = ccBefore(d, lc, f.act).then(function (no) { return no ? { ok: false, error: no } : DRV.of(d).screenSet(d, f.act, job.v, job.ports); });   // its colours are copied first (app-colorcopy.js)
       Promise.resolve(call).then(function (r) { return r; }, function (x) { return { ok: false, error: 'helper: ' + x.message }; }).then(function (r) {
         var ap = scrApplied(d, lc);
         if (r && r.ok) { ap[k] = job.v; delete scr.errors[key]; hwMarkUnsaved(d, 'Screen settings'); scrAppliedStore(); }
@@ -432,6 +465,7 @@ function renderScreenTab() {
       fields.forEach(function (f) {
         var err = scr.errors[d.id + '|' + lc.id + '|' + f.k], rv = rd && rd.values[f.k], note = rd && rd.notes[f.k];
         var src = rd && !rd.error && rv !== undefined && rv !== null && rv === ap[f.k] ? 'Read from the processor' + (rd.mixed.indexOf(f.k) >= 0 ? ' (its ports differ; the first shown)' : '') : 'Applied from here';
+        if (note && rv !== undefined && rv === ap[f.k]) src = 'As ' + note;   // from another program (scrFromOutside): “As set in NovaLCT”
         if (!scrSupports(d, f)) {   // can't be set from here yet; what the processor holds is still shown
           h += rv !== undefined && rv !== null ? '<td class="na" title="Read from the processor; Open Nova can’t set it on this processor yet">' + esc(scrFmt(f, rv)) + '</td>' : '<td class="na"' + (note ? ' title="' + esc(note) + '"' : '') + '>n/a</td>';
           return;
@@ -449,7 +483,7 @@ function renderScreenTab() {
   // right: the controls of the chosen group (a live update re-renders only the middle, never the slider in use)
   Array.prototype.forEach.call(document.querySelectorAll('#scSeg [data-sc]'), function (b) { var on = b.dataset.sc === scr.tab; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); });
   // (Image Quality's "goes out as you move them" is the Live tag on its segment button, index.html)
-  if (!scr.keepForm) $('scForm').innerHTML = (scrLocked() ? '<p class="hint">Locked: unlock sending to change these (Settings ▸ Alpha ▸ Allow sending).</p>' : '') + scrTargetHtml(devs, fields) + fields.map(function (f) { return scrFieldHtml(f, lc, val[f.k], devs); }).join('');
+  if (!scr.keepForm) $('scForm').innerHTML = (scrLocked() ? '<p class="hint">Locked: unlock sending to change these (Settings ▸ Alpha ▸ Allow sending).</p>' : '') + scrTargetHtml(devs, fields) + fields.map(function (f) { return scrFieldHtml(f, lc, val[f.k], devs); }).join('') + (scr.tab === 'iq' ? ccFieldHtml(lc, devs) : '');
   var pending = scrChanges(lc).some(function (p) { return p.linked && p.send.length; });
   $('scApply').disabled = scr.busy || !pending; $('scApply').textContent = scr.busy ? 'Applying…' : 'Apply…';
   $('scRevert').disabled = scr.busy;
@@ -461,7 +495,8 @@ function bindScreen() {
   var seg = $('scSeg'); if (!seg) return;
   $('scReadBack').onclick = function () { scrReadBack(); };
   seg.onclick = function (e) { var b = e.target.closest('[data-sc]'); if (!b) return; scr.tab = b.dataset.sc; renderScreenTab(); };
-  var num = function (f, x) { var v = +x; if (isNaN(v)) return null; if (f.min != null) v = Math.max(f.min, Math.min(f.max, v)); if (f.step === 0.1) v = Math.round(v * 10) / 10; return v; };
+  var num = function (f, x) { var v = +x; if (isNaN(v) || String(x).trim() === '') return null;   // an emptied box isn't 0: that would send 0 % and black the wall
+    if (f.min != null) v = Math.max(f.min, Math.min(f.max, v)); if (f.step === 0.1) v = Math.round(v * 10) / 10; return v; };
   [$('scForm')].forEach(function (form) {   // all controls live in the right panel
     form.addEventListener('input', function (e) {   // a slider moving (mouse or arrow keys): the box follows, the value goes out live
       var t = e.target, k = t.dataset.k, f = scrField(k); if (!f || t.type !== 'range') return;

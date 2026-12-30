@@ -100,6 +100,7 @@
         <button role="menuitem" id="mbVendor" title="NovaLCT, VMP and Unico on this computer: versions, their logs, Wireshark captures of what they send, and an experimental relay — so Open Nova can learn what it hasn’t seen yet">Vendor Apps…</button>
         <button role="menuitem" id="mbPreshow" title="Run the pre-show check on every linked processor (results on the project dashboard)">Pre-show Check</button>
         <button role="menuitem" id="btnSupport" title="One .zip with the project, the logs and a read-only read-back of every linked processor — for troubleshooting">Support Bundle…</button>
+        <button role="menuitem" id="mbReadSenders" title="Read-only: every linked NovaLCT-family processor’s sending cards (their port settings and placement tables), kept in the diagnostics folder — to compare with what NovaLCT sends">Read Sending Cards</button>
         <hr>
         <div class="mb-sub"><button class="mb-subbtn" role="menuitem" aria-haspopup="menu" aria-expanded="false">Offline Mode<span class="menu-k">›</span></button>
           <div class="dropmenu mb-menu mb-subm" role="menu" hidden>
@@ -455,7 +456,7 @@
 <main class="layout" id="modLayout">
   <aside class="panel left" id="navTree" aria-label="Project tree">
     <div class="tree-top">
-      <span class="tree-title">Project</span><button type="button" class="itip" aria-label="More info" title="Screens: click a port to draw on it; groups of cabinets are listed under their screen.&#10;Processors: in cascade order, first to last, as NovaLCT numbers them.&#10;Double-click a name to rename it." data-itip="Screens: click a port to draw on it; groups of cabinets are listed under their screen.&#10;Processors: in cascade order, first to last, as NovaLCT numbers them.&#10;Double-click a name to rename it.">ⓘ</button>
+      <span class="tree-title" title="Screens: click a port to draw on it; groups of cabinets are listed under their screen.&#10;Processors: in cascade order, first to last, as NovaLCT numbers them.&#10;Double-click a name to rename it.">Project</span><button type="button" class="itip" aria-label="More info" title="Screens: click a port to draw on it; groups of cabinets are listed under their screen.&#10;Processors: in cascade order, first to last, as NovaLCT numbers them.&#10;Double-click a name to rename it." data-itip="Screens: click a port to draw on it; groups of cabinets are listed under their screen.&#10;Processors: in cascade order, first to last, as NovaLCT numbers them.&#10;Double-click a name to rename it.">ⓘ</button>
       <button class="mini" id="btnTreeAdd" title="Add a screen or a processor">+</button>
     </div>
     <div class="seg tree-seg" id="treeSeg" role="group" aria-label="Tree view">
@@ -808,6 +809,8 @@
 <script src="js/app-preview.js"></script>
 <script src="js/app-navigator.js"></script>
 <script src="js/app-menubar.js"></script>
+<script src="js/app-colorcopy.js"></script>
+<script src="js/app-hwcopy.js"></script>
 <script src="js/app-lut3d.js"></script>
 <script src="js/app-lutfit.js"></script>
 <script src="js/app-gamut.js"></script>

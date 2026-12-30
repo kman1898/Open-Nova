@@ -87,7 +87,7 @@ def main(argv):
         ok(len(tops) == 1, 'one top folder in the zip (%s)' % ', '.join(sorted(tops)))
         top = sorted(tops)[0]
         names = {i.filename[len(top) + 1:]: i for i in infos if not i.is_dir()}
-        need = ['opennova.py', 'Start Open Nova.command', 'Start Open Nova.bat', 'start-open-nova.sh', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE',
+        need = ['opennova.py', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE',
                 'RUNNING.md', 'app/index.html', 'app/serve.py', 'app/serve.ps1', 'app/version.json', 'app/js/main.js', 'app/fonts/fonts.css',
                 'tools/novalink.py', 'tools/wirelog.py', 'tools/usbcap.py', 'tools/usbauto.py', 'tools/netcap.py', 'tools/netcap_worker.py', 'tools/usbpcap.json', 'USB_CAPTURE.md', 'tools/alpha.py', 'tools/tg_registers.json', 'tools/wireshark/novastar.lua', 'tools/get-python.ps1', 'tools/get-python.sh']
         if alpha: need.append('README-ALPHA.md')
@@ -120,6 +120,10 @@ def main(argv):
                "python-dist holds this system's Python: %s" % ', '.join(n.split('/')[-1] for n in pyw))
         ok(not [n for n in names if n.startswith('libusb/') and n not in want], "libusb/ holds only this system's")
         miss = [n for n in want if n not in names]
+        # the starters: a system's zip has only its own (user, 2026-12-30), the plain zip all three
+        st = [x for x in mp.STARTERS.values() if x in names]
+        ok(st == [mp.STARTERS[system]] if system else st == list(mp.STARTERS.values()),
+           'starters: %s%s' % (', '.join(st) or 'none', ' (this system\'s only)' if system else ' (all three)'))
         ok(not miss and (system or not any(n.startswith('libusb/') for n in names)),
            'libusb for this system (%s): %s%s' % (system or 'any system: none', ', '.join(want) or '-', ': missing ' + ', '.join(miss) if miss else ''))
         bad = [n for n in names if n in usb and hashlib.sha256(z.read(top + '/' + n)).hexdigest() != usb[n]]
@@ -140,7 +144,7 @@ def main(argv):
         priv = [n for n in names if PRIVATE.search(n) and n not in pyd]
         ok(not priv, 'nothing private in it (recordings, captures, vendor files, project data)%s' % (': ' + ', '.join(priv[:10]) if priv else ''))
         bits = {n: (names[n].external_attr >> 16) & 0o777 for n in names if n.endswith(('.command', '.sh'))}
-        ok(bits and all(b == 0o755 for b in bits.values()), 'the .command / .sh launchers are stored executable (%s)' % ', '.join('%s %o' % kv for kv in bits.items()))
+        ok((bits or system == 'windows') and all(b == 0o755 for b in bits.values()), 'the .command / .sh launchers are stored executable (%s)' % ', '.join('%s %o' % kv for kv in bits.items()))
         v = json.loads(z.read(top + '/app/version.json').decode('utf-8-sig'))
         ok(v.get('version') == ver, 'version.json in the zip: %s' % v.get('version'))
         if alpha:
@@ -159,7 +163,7 @@ def main(argv):
                 m = (i.external_attr >> 16) & 0o777
                 if m and os.name != 'nt': os.chmod(os.path.join(folder, *n.split('/')), m)
     ok(os.path.isfile(os.path.join(folder, 'opennova.py')), 'unzipped: %s' % folder)
-    if os.name != 'nt':
+    if os.name != 'nt' and os.path.isfile(os.path.join(folder, 'start-open-nova.sh')):
         ok(os.access(os.path.join(folder, 'start-open-nova.sh'), os.X_OK), 'start-open-nova.sh is executable after unzipping')
     # the package's own libusb loads here, through the package's novalink (libusb_init + the device list; nothing opened)
     if system == {'win32': 'windows', 'darwin': 'mac'}.get(sys.platform) and want:
@@ -175,6 +179,19 @@ def main(argv):
         inpkg = len(out) > 1 and os.path.normcase(os.path.abspath(out[0])).startswith(os.path.normcase(os.path.abspath(os.path.join(folder, 'libusb'))))
         ok(r.returncode == 0 and inpkg and out[1].split()[:1] == ['0'],
            'the package\'s libusb loads (libusb_init, device list): %s' % (' / '.join(out[:2]) if r.returncode == 0 else r.stderr.strip()[-300:]))
+
+    # every helper module of the package imports from the package alone (2026-12-03: alpha.10 shipped without panels.py, so
+    # every COEX / Unico route failed "No module named 'panels'"; the ping above never touched them)
+    tdir = os.path.join(folder, 'tools')
+    mods = sorted(f[:-3] for f in os.listdir(tdir) if f.endswith('.py'))
+    code = ('import sys, importlib; sys.path.insert(0, sys.argv[1]); bad = []\n'
+            'for m in sys.argv[2:]:\n'
+            '    try: importlib.import_module(m)\n'
+            '    except Exception as e: bad.append("%s: %s: %s" % (m, type(e).__name__, e))\n'
+            'print("\\n".join(bad))')
+    r = subprocess.run([sys.executable, '-I', '-c', code, tdir] + mods, capture_output=True, text=True, timeout=120,
+                       env=dict({k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}, OPENNOVA_DIAG=os.path.join(tmp, 'diag-imp')))
+    ok(r.returncode == 0 and not r.stdout.strip(), 'every helper module imports from the package alone (%d: %s)' % (len(mods), (r.stdout.strip() or r.stderr.strip()[-300:]) or 'all'))
 
     # ---- start it as a user would, probe, stop
     port, hport = port or free_port(), hport or free_port()
@@ -196,6 +213,8 @@ def main(argv):
         st, ct, body = req(base + 'version.json')
         sv = json.loads(body.decode('utf-8-sig')) if st == 200 else {}
         ok(sv.get('version') == ver and sv.get('name') == 'Open Nova', 'GET /version.json : Open Nova %s (build %s, %s) - the page shows it in its title' % (sv.get('version'), sv.get('build'), sv.get('channel')))
+        ok('reportUpload' not in sv and 'unlock' not in sv, 'GET /version.json : without the reports\' upload link and the unlock hashes')
+        ok(req(base + 'data/logs/open_nova.log')[0] == 404, 'GET /data/... : the projects and logs are not served as files')
         st, ct, body = req(base + 'api/projects')
         try: pj = json.loads(body.decode('utf-8'))
         except ValueError: pj = None

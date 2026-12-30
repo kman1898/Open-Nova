@@ -3,7 +3,7 @@
 // read-only read-back (device info, detected panels, live health, the layout it has placed, its backup pairs), this helper
 // run's diagnostics recording (tools/wirelog.py), the helper call journal, the Monitor events and the last pre-show check.
 // Nothing is written to any processor; no password, token or login goes in (supScrub, on top of the recorder's own rule).
-// Owns: SUP_CRC, supCrc32, supZip, supScrub, supGather, supportBundle, bindSupport.
+// Owns: SUP_CRC, supCrc32, supZip, supScrub, supGather, supportBundle, readSendersAll, bindSupport.
 // Depends on: app-core (P, ui, $, toast, snapshot), app-log (log, logState), drv-core (DRV), app-hardware (hw),
 // app-health (hlt), app-preshow (pre), app-watch (watch), app-processors (deviceLabel, procModel), all at run time.
 // Classic script, not an ES module (see app-core.js); every top-level name is a shared global.
@@ -83,12 +83,13 @@ function supGather(o) {
     var asks = [['device-info', x.deviceInfo], ['layout-on-processor', x.readLayout], ['backup-on-processor', x.readBackup]];
     if (o.identify && hw.live[d.id]) asks.push(['receiving-cards', x.identify && function (dd) { return x.identify(dd, { full: true }); }]);
     if (x.readPanels) asks.push(['panels', x.readPanels]);   // every panel's own settings (user, 2026-12-03: "read all panels and record them")
+    if (x.readSenders) asks.push(['sending-cards', x.readSenders]);   // the sending cards' tables as hex (novalink.read_senders)
     // the two card-by-card walks (receiving cards, panels) go one after the other on the same processor, not side by side
     var walk = Promise.resolve();
     asks.forEach(function (c) {
       if (!c[1]) return;
       var run = function () { return wrap(c[1].call(x, d)).then(function (r) { got[c[0]] = r; files.push({ name: base + c[0] + '.json', text: J(r) }); }); };
-      if (c[0] === 'receiving-cards' || c[0] === 'panels') { walk = walk.then(run); jobs.push(walk); } else jobs.push(run());
+      if (c[0] === 'receiving-cards' || c[0] === 'panels' || c[0] === 'sending-cards') { walk = walk.then(run); jobs.push(walk); } else jobs.push(run());
     });
   });
   return Promise.all(jobs).then(function () { return { files: files, reads: reads, when: when }; });
@@ -113,4 +114,18 @@ function supportBundle() {
   }).catch(function (e) { toast('Support bundle failed: ' + e.message); })
     .then(function () { supportBundle.busy = false; });
 }
-function bindSupport() { var b = $('btnSupport'); if (b) b.onclick = supportBundle; }
+// Tools ▸ Read Sending Cards: novalink.read_senders on every linked processor that has it (read-only), each kept as a file
+// in diagnostics/<day>/senders/ by the helper.
+function readSendersAll() {
+  var ds = (P.devices || []).filter(function (d) { return d.hw && DRV.of(d).readSenders; });
+  if (!ds.length) return toast('No linked NovaLCT-family processor');
+  toast('Reading the sending cards (read-only)…'); log('read_senders', { processors: ds.map(deviceLabel) });
+  return Promise.all(ds.map(function (d) {
+    return DRV.of(d).readSenders(d).then(function (r) { return deviceLabel(d) + ': ' + (r.ok ? (r.file || 'read') : 'failed (' + (r.error || 'no answer') + ')'); },
+      function (e) { return deviceLabel(d) + ': failed (' + e.message + ')'; });
+  })).then(function (lines) { log('read_senders_done', { result: lines }); toast('Sending cards read — ' + lines.join(' · ')); });
+}
+function bindSupport() {
+  var b = $('btnSupport'); if (b) b.onclick = supportBundle;
+  var r = $('mbReadSenders'); if (r) r.onclick = readSendersAll;
+}

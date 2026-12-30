@@ -41,6 +41,10 @@ ok(r1.ok && X.lutCloud(r1.lut).N === 5 && Math.abs(X.lutCloud(r1.lut).out[3 * 2]
 var both = ['LUT_1D_SIZE 3', 'LUT_1D_INPUT_RANGE 0 1', 'LUT_3D_SIZE 2', '0 0 0', '0.5 0.5 0.5', '1 1 1'].concat(cube(2, id).split('\n').slice(1)).join('\n');
 var r2 = X.lutParse(both, 'shaper.cube');
 ok(r2.ok && r2.lut.size1 === 3 && r2.lut.size === 2 && r2.lut.d1[3] === 0.5 && r2.lut.data.length === 24 && maxErr(r2.lut) < 1e-6, '1-D shaper + 3-D: both tables, shaper first');
+// a shaper that changes the picture: halved going in, then the 3-D table (an identity, and one that squares its corner values)
+var half = ['LUT_1D_SIZE 2', 'LUT_3D_SIZE 3', '0 0 0', '0.5 0.5 0.5'], cb = cube(3, function (r, g, b) { return [r * r, g, b]; }).split('\n').slice(1);
+var r4 = X.lutParse(half.concat(cb).join('\n'), 'half.cube'), C4 = r4.ok && X.lutCloud(r4.lut), lastC = C4 && C4.out.length - 3;
+ok(r4.ok && Math.abs(C4.out[lastC] - 0.25) < 1e-6 && Math.abs(C4.out[lastC + 1] - 0.5) < 1e-6 && Math.abs(C4.out[4] - 0) < 1e-6 && Math.abs(C4.out[3] - 0.125) < 1e-6, 'shaper + 3-D: the shaper is applied before the 3-D table (white ' + (C4 ? [C4.out[lastC], C4.out[lastC + 1]].join(' ') : r4.error) + ')');
 ok(r2.ok && /shaper/.test(X.lutInfo(r2.lut)[0][1]), 'info names the shaper');
 // unknown keywords are read past, CRLF and a BOM are fine
 var r3 = X.lutParse('﻿LUT_IN_VIDEO_RANGE\r\n' + cube(2, id).replace(/\n/g, '\r\n'), 'k.cube');

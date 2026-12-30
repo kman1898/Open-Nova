@@ -86,8 +86,8 @@ function renderDashboard() {
   });
   // pre-show + unsaved
   var r = pre.result, un = hwUnsaved();
-  h += '<div class="db-card"><h3>Pre-show check<span class="grow"></span><span class="hint">' + (r ? new Date(r.at).toLocaleTimeString() : 'not run') + '</span></h3>' +
-    (r ? '<p>' + r.items.filter(function (x) { return x.level === 'err'; }).length + ' problem(s), ' + r.items.filter(function (x) { return x.level === 'warn'; }).length + ' warning(s)</p>' +
+  h += '<div class="db-card"><h3>Pre-show check<span class="grow"></span><span class="hint">' + (pre.running ? 'checking…' : r ? new Date(r.at).toLocaleTimeString() : 'not run') + '</span></h3>' +
+    (pre.running ? preProgressHtml() : '') + (r && !pre.running ? '<p>' + r.items.filter(function (x) { return x.level === 'err'; }).length + ' problem(s), ' + r.items.filter(function (x) { return x.level === 'warn'; }).length + ' warning(s)</p>' +
       r.items.filter(function (x) { return x.level !== 'ok'; }).slice(0, 4).map(function (x) { return '<p class="rd-msg ' + x.level + '">' + esc(x.dev + ' · ' + x.text) + '</p>'; }).join('') : '') +
     // only what is known: something sent and not saved yet, or nothing waiting (never "saved" when nothing was sent)
     '<h3 style="margin-top:10px">Unsaved changes<span class="grow"></span>' + (un.length ? '<button class="mini" data-db="save">Save…</button>' : '') + '</h3>' +

@@ -59,9 +59,25 @@ try:
     ex = [alpha.unexpected(e) for e in (novalink.LinkError('x'), novalink.LinkBusy('x'), OSError('refused'), socket.timeout('timed out'),
                                          unicolink.UnicoError('HTTP 401'), coexlink.CoexError('code 5'), KeyError('ports'), TypeError('x'), ValueError('x'))]
     ok(ex == [False] * 6 + [True] * 3, 'a processor not answering / answering with an error is expected; a KeyError / TypeError / ValueError is a bug (%s)' % ex)
-    code, bug = post('/api/hw/nprj', {'data': '!!not base64!!'})
+    code, bug = post('/api/hw/detect', {})
     ok(code == 500 and bug.get('internal') is True and bug.get('where') and any('File "' in x for x in bug['where']),
        'a helper bug: HTTP 500 flagged internal, with its traceback (%s)' % {k: bug.get(k) for k in ('internal', 'error')})
+    # a file the user picked that isn't a VMP project, or a damaged one: said, never a helper bug (no report offered, no snapshot)
+    import base64, io   # noqa: E401
+    def zipped(**files):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, 'w') as zz:
+            for n, t in files.items(): zz.writestr(n.replace('_', '.'), t)
+        return b.getvalue()
+    good = zipped(check_xml='<ProjectConfig ProjectName="Gig" VMPVersion="1.5"></ProjectConfig>')
+    n0 = len(wirelog.helper_errors())
+    for what, data in (('not base64', '!!not base64!!'), ('nothing', ''), ('a text file', base64.b64encode(b'hello').decode()), ('another .zip', base64.b64encode(zipped(a_txt='x')).decode()),
+                       ('a cut-off project', base64.b64encode(good[:-30]).decode())):
+        code, r = post('/api/hw/nprj', {'data': data})
+        ok(code == 200 and r.get('ok') is False and 'VMP project' in r.get('error', '') and not r.get('internal'), '.nprj import, %s: a plain answer (%s)' % (what, r.get('error')))
+    ok(len(wirelog.helper_errors()) == n0, '... and none kept as a helper error')
+    code, r = post('/api/hw/nprj', {'data': base64.b64encode(good).decode()})
+    ok(code == 200 and r.get('ok') and r.get('project') == 'Gig', '.nprj import, a project: read as before')
     code, busy = post('/api/hw/info', {'host': '127.0.0.1', 'port': 1})   # nothing listens on port 1: refused, a processor not answering
     ok(not busy.get('ok') and not busy.get('internal'), 'a processor that doesn\'t answer is not flagged internal (%s %s)' % (code, busy.get('error')))
 
@@ -94,6 +110,17 @@ try:
     code, rep2 = post('/api/hw/report', {'text': 'no error', 'include': {'recordings': False, 'logs': False, 'processors': False, 'system': False, 'project': False}, 'files': [], 'summary': {}})
     z2 = zipfile.ZipFile(rep2['path']); md2 = z2.read(z2.namelist()[0]).decode('utf-8')
     ok('Error that prompted' not in md2, 'a report made from the menu (no error picked) has no such section')
+
+    # ------------------------------------------------------------------ the download comes from the disk piece by piece
+    big = os.path.join(os.environ['OPENNOVA_REPORT_DIR'], 'OpenNova-report-big.zip'); piece = bytes(range(256)) * 4096
+    with open(big, 'wb') as fh:
+        for _ in range(80): fh.write(piece)
+    import tracemalloc
+    tracemalloc.start()
+    with urllib.request.urlopen('http://127.0.0.1:%d/api/hw/report/download?name=OpenNova-report-big.zip' % HPORT, timeout=30) as x:
+        n = sum(len(b) for b in iter(lambda: x.read(1 << 18), b'')); hd = x.headers
+    peak = tracemalloc.get_traced_memory()[1]; tracemalloc.stop(); os.remove(big)
+    ok(n == 80 * len(piece) and peak < 20 << 20 and 'OpenNova-report-big.zip' in hd.get('Content-Disposition', ''), 'an 80 MB report downloads whole without being read into memory (%.1f MB used)' % (peak / 1048576.0))
 
     # ------------------------------------------------------------------ Show in folder
     f = rep['path'], os.path.dirname(rep['path'])

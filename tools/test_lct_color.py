@@ -158,18 +158,112 @@ ok(v[3]['v']['gamma'] is None and 'custom' in v[3]['n']['gamma'] and v[3]['v']['
 rt = node("var r = []; for (var p = 0; p <= 100; p++) { var b = Math.max(0, Math.min(255, Math.round(p * 255 / 100))); r.push(ctx.DRV_LCT.colorOf({ hex: ('0' + b.toString(16)).slice(-2).replace(/^/, '1c') + '00'.repeat(46), gamut: 'ff', src: 5 }).v.brightness === p); } console.log(JSON.stringify(r.every(Boolean)));")
 ok(rt is True, 'every brightness % written from here reads back as the same %')
 
-# Custom gamma tables (a LUT, app-lutfit.js): the same per-port checks as a gamma, the tables given, 0x02000000 = FE
-class Card:
-    def __init__(self): self.w = []
-    def read(self, dev, dst, port, card, addr, n, timeout=1.0): return bytes(0x25) + bytes([16]) + bytes(n - 0x26)
-    def write(self, dev, dst, port, card, addr, data, *a): self.w.append((addr, bytes(data)))
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import novalink
-tb = bytes(range(256)) * 6
-c = Card(); novalink.set_gamma(c, [{'dst': 0, 'port': 1}], 0, lambda s: None, tb.hex())
-ok(b''.join(d for a, d in c.w if 0x05000000 <= a < 0x05000600) == tb and (0x02000000, b'\xfe') in c.w and (0x060003CA, b'\x00') in c.w, 'custom gamma: the tables as given, then FE')
-try: novalink.set_gamma(Card(), [{'dst': 0, 'port': 1}], 0, lambda s: None, 'AA'); ok(False, 'a short table is refused')
+# Gamma, custom gamma tables (a LUT) and the colour copies on cards with memory: the table's top is the card's own
+class Wall:
+    """Receiving cards that remember: cards[(dst, port)] = [memory of cabinet 1, 2, …]; card 0xFFFF = all; a backup port shows its primary's."""
+    def __init__(self, cards, same=None, dead=()): self.c, self.same, self.dead, self.w, self.snd = cards, same or {}, set(dead), [], {}
+    def _p(self, dst, port): return self.c[self.same.get((dst, port), (dst, port))]
+    def read(self, dev, dst, port, card, addr, n, r2=0, timeout=None):
+        if dev == 0: return self.snd.get((dst, addr), b'\x00' * n)
+        if (dst, port) in self.dead or card >= len(self._p(dst, port)): raise novalink.LinkError('no reply (timeout)')
+        m = self._p(dst, port)[card]; return bytes(m.get(addr + i, 0xFF) for i in range(n))
+    def write(self, dev, dst, port, card, addr, data, r2=0, no_reply=False):
+        self.w.append((dev, dst, port, card, addr, bytes(data)))
+        if dev == 0: self.snd[(dst, addr)] = bytes(data); return
+        if (dst, port) in self.dead: return
+        for i, m in enumerate(self._p(dst, port)):
+            if card in (0xFFFF, i): m.update((addr + k, v) for k, v in enumerate(data))
+
+
+def panel(top, gamma=2.8, bright=25, chip=0x6B, grey=16, maxg=None, tables=None, func=None):
+    m = {}
+    def put(a, b): m.update((a + i, v) for i, v in enumerate(b))
+    put(0x02000000, bytes([int(gamma * 10), bright, 255, 250, 240, 255])); put(0x0200000C, bytes([chip])); put(0x02000025, bytes([grey]))
+    put(0x0200005D, struct.pack('<H', top if maxg is None else maxg)); put(0x05000000, tables if tables is not None else novalink.gamma_lut(gamma, top))
+    put(0x12009000, bytes((i * 7) & 255 for i in range(256))); put(0x060003CA, b'\x02')
+    if func: put(0x02000220, bytes.fromhex(func).ljust(64, b'\0'))
+    return m
+
+
+tabs = lambda m: struct.unpack('<768H', bytes(m[0x05000000 + i] for i in range(1536)))
+quiet = lambda s: None
+ramp = struct.pack('<768H', *([i * 257 for i in range(256)] + [i * 200 for i in range(256)] + [i * 128 for i in range(256)]))
+P0 = [{'dst': 0, 'port': 0, 'type': 'a'}]
+g28 = struct.unpack('<256H', novalink.gamma_lut(2.8, 32768)[:512])
+ok(g28[:12] == (0, 0, 0, 0, 0, 1, 1, 1, 2, 3, 4, 5) and g28[-3:] == (32053, 32409, 32768), 'gamma 2.8 up to 32768 = the table NovaLCT wrote on the user\'s H2 wall')
+W = Wall({(0, 0): [panel(32768), panel(32768)]})
+novalink.set_gamma(W, P0, 2.2, quiet)
+ok(max(tabs(W.c[(0, 0)][1])) == 32768 and W.c[(0, 0)][1][0x02000000] == 22, 'gamma on a wall whose tables end at 32768: the new ones end there too, on every cabinet (it was 65535)')
+ok(not any(w[4] == 0x060003CA for w in W.w), '… and no low-gray write there, as NovaLCT')
+W = Wall({(0, 0): [panel(65535, 1.9)]}); novalink.set_gamma(W, P0, 2.4, quiet)
+ok(max(tabs(W.c[(0, 0)][0])) == 65535 and (0x060003CA, b'\x00') in [w[4:] for w in W.w], 'a wall that ends at 65535: up to 65535, then low-gray grade 0, as recorded')
+W = Wall({(0, 0): [panel(65535, maxg=4096)]}); novalink.set_gamma(W, P0, 2.4, quiet)
+ok(max(tabs(W.c[(0, 0)][0])) == 65535, 'MaxGammaValue alone isn\'t trusted (real files: 4096 with tables up to 65535): the table is')
+for t, what in ((b'\0' * 1536, 'an empty table'), (struct.pack('<512H', *range(512)) + b'\0' * 512, 'a table with another layout')):
+    W = Wall({(0, 0): [panel(32768, tables=t)]})
+    try: novalink.set_gamma(W, P0, 2.4, quiet); ok(False, what + ' is refused')
+    except novalink.LinkError as e: ok(not W.w, '%s: refused, nothing written (%s)' % (what, e))
+try: novalink.set_gamma(W, P0, 0, quiet, 'AA'); ok(False, 'a short table is refused')
 except novalink.LinkError: ok(True, 'a short table is refused')
+
+# two panel types on one port + its backup port; copy, LUT, put back
+mk = lambda: {(0, 0): [panel(32768), panel(65535, 2.4, 40, chip=0x21), panel(32768)], (0, 1): [panel(32768)]}
+W = Wall(mk(), {(0, 2): (0, 0)}); W0 = mk(); W.snd[(0, 0x02000074)] = b'\x00'
+T = [{'dst': 0, 'port': 0, 'type': 'a', 'cards': [0, 2]}, {'dst': 0, 'port': 0, 'type': 'b', 'cards': [1]}, {'dst': 0, 'port': 1, 'type': 'a', 'cards': None}, {'dst': 0, 'port': 2, 'backupOf': [0, 0]}]
+groups, failed = novalink.color_copy(W, T, quiet)
+ok(not W.w and not failed and [g['at'] for g in groups] == [[[0, 0, 'a'], [0, 1, 'a']], [[0, 0, 'b']]], 'copy: only reads; the same colours kept once with their places, each panel type its own')
+ok(groups[0]['peak'] == 32768 and groups[1]['peak'] == 65535 and groups[0]['levels'] == '19fffaf0ff', 'copy: each type its own top, brightness and R / G / B')
+wr = []
+n, k, sk = novalink.set_gamma(W, T, 0, quiet, ramp.hex(), wr)
+A, B, A2 = W.c[(0, 0)]
+ok(k == 3 and not sk and max(tabs(A)[:256]) == 32768 and max(tabs(B)[:256]) == 65535 and tabs(A) == tabs(A2), 'a LUT: each panel type on a shared port is scaled to its own top')
+ok(tabs(A)[511] == round(255 * 200 * 32768 / 65535) and A[0x02000000] == 0xFE and wr == [[0, 0, 'a'], [0, 0, 'b'], [0, 1, 'a']], 'a LUT: each colour its own curve, gamma byte FE, and which ports took it')
+ok(any(w[2] == 2 and w[3] == 1 for w in W.w) and not any(w[2] in (0, 2) and w[3] == 0xFFFF for w in W.w), 'a mixed port is written per cabinet, on the backup port too')
+low = struct.pack('<768H', *([i * 100 for i in range(256)] * 3))
+# the Load LUT window's read: the same tops a Send scales to, whatever the panel type
+W5 = Wall({(0, 0): [panel(32768), panel(65535, 2.4, 40, chip=0x21), panel(32768)], (0, 1): [panel(12345)], (0, 3): [panel(8192, grey=13)]}, dead=[(0, 4)])
+T5 = T[:3] + [{'dst': 0, 'port': 3, 'type': 'c', 'cards': None}, {'dst': 0, 'port': 4, 'type': 'c', 'cards': None}]
+tp = novalink.gamma_tops(W5, T5, quiet)
+ok([(o['peak'], o['sure']) for o in tp] == [(32768, True), (65535, True), (12345, True), (0, False), (0, False)] and '13-bit' in tp[3]['why'] and 'answered' in tp[4]['why'] and not W5.w, 'where the tables end is read from the cards, each panel type its own, any value; nothing written')
+novalink.set_gamma(W5, T5[:3], 0, quiet, low.hex())
+tp = novalink.gamma_tops(W5, [dict(T5[0], peak=32768, kind=groups[0]['kind']), T5[2]], quiet)
+ok((tp[0]['peak'], tp[0]['sure']) == (32768, True) and tp[1]['peak'] < 12345 and not tp[1]['sure'], '… with a custom table on: the copy says the real top; without a copy it is not sure')
+W2 = Wall({(0, 0): [panel(32768)]}); novalink.set_gamma(W2, P0, 0, quiet, low.hex())
+novalink.set_gamma(W2, [dict(P0[0], peak=32768, kind=groups[0]['kind'])], 2.8, quiet)
+ok(max(tabs(W2.c[(0, 0)][0])) == 32768, 'gamma after a LUT that ends lower: the top comes from the copy')
+W2 = Wall({(0, 0): [panel(32768)]}); novalink.set_gamma(W2, P0, 0, quiet, low.hex())
+novalink.set_gamma(W2, [dict(P0[0], peak=65535, kind='21-16-65535')], 2.8, quiet)
+ok(max(tabs(W2.c[(0, 0)][0])) < 32768, '… never from a copy of another kind of card')
+W.write(1, 0, 0, 0xFFFF, 0x02000130, bytes.fromhex('02C81E0A0ADC0A050FE1')); W.write(1, 0, 0, 0xFFFF, 0x12009000, bytes(256)); W.write(1, 0, 0, 0xFFFF, 0x02000001, b'\x80'); W.write(1, 0, 1, 0xFFFF, 0x020001D5, b'\x55'); W.write(0, 0, 0, 0, 0x02000074, b'\x78')
+use = [dict(T[0], use=0), dict(T[1], use=1), dict(T[2], use=0), T[3]]
+part = novalink.color_restore(W, [use[1], T[3]], groups, quiet, ['gamma', 'gamut'])
+ok(part[1] == 1 and not part[3] and tabs(B) == tabs(W0[(0, 0)][1]) and B[0x02000001] == 0x80 and A[0x02000000] == 0xFE, 'one panel type put back, gamma and gamut only: the other type and the brightness stay')
+n, k, sk, bad = novalink.color_restore(W, use, groups, quiet)
+diff = [(p, i, hex(a)) for p in W0 for i, m in enumerate(W0[p]) for a in list(m) + [0x02000130 + j for j in range(10)] + [0x020001D5] if W.c[p][i].get(a, 0xFF) != m.get(a, 0xFF)]
+ok(k == 3 and not sk and not bad and not [x for x in diff if x[2] != '0x20001e3'] and W.snd[(0, 0x02000074)] == b'\x00', 'everything put back: every cabinet byte for byte as before (%s)' % diff[:4])
+W3 = Wall({(0, 0): [panel(65535, chip=0x21)]})
+try: novalink.color_restore(W3, [dict(P0[0], use=0)], groups, quiet); ok(False, 'a copy of another kind of panel is refused')
+except novalink.LinkError as e: ok('different kind' in str(e) and not W3.w, 'a copy of another kind of panel is refused, nothing written')
+W4 = Wall({(0, 0): [panel(32768)]}, {(0, 2): (0, 0)}, dead=[(0, 0)])
+g4, f4 = novalink.color_copy(W4, [P0[0], T[3]], quiet); ok(g4 and g4[0]['peak'] == 32768 and not f4, 'the primary cable out: copied through the backup port')
+W5 = Wall({(0, 0): [panel(32768)]}, dead=[(0, 0)]); g5, f5 = novalink.color_copy(W5, P0, quiet)
+ok(not g5 and f5 == ['S1 P1: no receiving card answered'], 'no card answering: no copy, and it says so')
+
+# Infinity panels (TBSilicon driver chips, function table byte 8 bit 4): their tables are at 0x33000000, so nothing goes to 0x05000000
+H2F, TBS = 'ffff8efbef37b50302000000', 'ffff8efbef37b50312000000'   # the user's H2 wall (2026-12-18); the same with the TBSilicon bit
+W6 = Wall({(0, 0): [panel(32768, func=H2F)], (0, 1): [panel(32768, func=TBS)]})
+T6 = [{'dst': 0, 'port': 0, 'type': 'a'}, {'dst': 0, 'port': 1, 'type': 'b'}]
+n, k, sk = novalink.set_gamma(W6, T6, 2.2, quiet)
+ok(k == 1 and len(sk) == 1 and sk[0].startswith('S1 P2: Infinity') and not any(w[2] == 1 for w in W6.w) and W6.c[(0, 0)][0][0x02000000] == 22,
+   'an Infinity (TBSilicon) panel is skipped and named, the user\'s H2 wall beside it takes the gamma')
+try: novalink.set_gamma(W6, T6[1:], 0, quiet, ramp.hex()); ok(False, 'a LUT for Infinity panels only is refused')
+except novalink.LinkError as e: ok('Infinity' in str(e) and not any(w[2] == 1 for w in W6.w), 'a LUT for Infinity panels only: refused, nothing written')
+g6, f6 = novalink.color_copy(W6, T6, quiet)
+a6 = [g for g in g6 if [0, 1, 'b'] in g['at']][0]
+ok(a6['tables'] is None and a6['peak'] is None and a6['levels'] and [g for g in g6 if [0, 0, 'a'] in g['at']][0]['tables'], 'its copy keeps the brightness but doesn\'t claim the gamma tables; the other panel\'s does')
+W7 = Wall({(0, 0): [panel(32768, func=TBS)]})
+novalink.color_restore(W7, [dict(P0[0], use=0)], groups, quiet)
+ok(not any(0x05000000 <= w[4] < 0x05000600 or w[4] == 0x02000000 for w in W7.w), 'an older copy that does hold tables isn\'t written there either')
 
 print('\n%s (%d failed)' % ('ALL PASSED' if not fails else 'FAILED', len(fails)))
 sys.exit(1 if fails else 0)

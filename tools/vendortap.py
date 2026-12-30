@@ -81,7 +81,7 @@ APPS = [
 INSTALL_DIRS_WIN = [r'%ProgramFiles%\Nova Star', r'%ProgramFiles(x86)%\Nova Star', r'%APPDATA%\Nova Star', r'%ProgramFiles%\UCenter',
                     r'%ProgramFiles%\NovaStar', r'%ProgramFiles(x86)%\NovaStar', r'%APPDATA%\NovaStar', r'%LOCALAPPDATA%\Nova Star',
                     r'%LOCALAPPDATA%\NovaStar']
-FAMILY_NAMES = {'lct': 'NovaLCT', 'unico': 'Unico', 'coex': 'VMP / COEX'}
+FAMILY_NAMES = {'lct': 'NovaLCT', 'unico': 'Unico', 'coex': 'VMP / COEX', 'hweb': 'H web page'}
 
 # The vendor apps' own logs (real paths found on the VM 2026-10-28, docs/VENDOR_CAPTURE.md §2). macOS paths are guesses
 # [I] until a tester's Mac shows them; a folder that isn't there is skipped.
@@ -140,13 +140,16 @@ def _safe(t, n=40):
     return re.sub(r'[^\w.-]+', '_', str(t or '')).strip('_.')[:n] or 'x'
 
 
-def _run(cmd, timeout=10):
-    """A read-only command's output ('' if it isn't there / fails). No window on Windows."""
+def _run(cmd, timeout=10, strict=False):
+    """A read-only command's output ('' if it isn't there / fails). No window on Windows. strict: a command that couldn't
+    run, took too long or was killed raises OSError, so "it said nothing" isn't taken for "there is nothing" (netyield)."""
     try:
         kw = {'creationflags': 0x08000000} if IS_WIN else {}          # CREATE_NO_WINDOW
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, **kw)
         b = r.stdout
-    except (OSError, subprocess.SubprocessError):
+        if strict and r.returncode < 0: raise OSError('ended by signal %d' % -r.returncode)
+    except (OSError, subprocess.SubprocessError) as e:
+        if strict: raise OSError('%s: %s' % (cmd[0], e))
         return ''
     for enc in ('utf-8', 'mbcs' if IS_WIN else 'latin1'):
         try: return b.decode(enc)
@@ -1090,7 +1093,10 @@ NOVA_SEARCH = b'{"searchInfo":[],"advSearchInfo":{"brand":{},"serial":{},"modelI
 TAPE_ROTATE, TAPE_MAX = 12 * 1024 * 1024, 400 * 1024 * 1024   # bodies over 4 MB go to side files (wirelog._body), not into this
 RELAY_IP = '127.0.0.42' if not IS_MAC else '127.0.0.1'   # Windows / Linux: any 127.x is this computer; macOS has 127.0.0.1 only
 DISC_PORT = {'lct': 3800, 'unico': 5600}
-DEF_PORTS = {'lct': [5200], 'unico': [8088], 'coex': [8001]}
+DEF_PORTS = {'lct': [5200], 'unico': [8088], 'coex': [8001], 'hweb': [80, 8080]}   # H: its page on 80, the page's WebSocket on 8080 (seen on an H2 / H5, 2.2.0.1)
+# The H's own web page (TCP 80), in any browser. macOS lets only administrators listen on 127.0.0.1:80 (and on Windows
+# another program may have it), so the relay then listens on the first free of these and passes on to the H's port 80.
+WEB_LISTEN = (80, 8880, 8881, 8882, 8883)
 
 
 def _crc16(data):
@@ -1181,38 +1187,59 @@ class Tape:
     """One relay session's recording: vendor/relay/<time>_<kind>_<target>.nwl (+ _2, _3 … every 12 MB), JSON lines in the
     recorder's format (tools/wirelog.py: tg / echo / junk / http / udp / conn / err / mark, plus ws). Everything whole, as
     wirelog records it: bodies over 4 MB in side files (<day>/bodies/), binary as base64; only passwords / tokens / logins
-    masked. TAPE_MAX is a disk guard: past it a mark says so and the relay goes on unrecorded."""
+    masked. TAPE_MAX is a disk guard: past it a mark says so and the relay goes on unrecorded. A write that fails never
+    raises (the relay's threads carry the vendor app's bytes): werr says so until writing works again."""
     def __init__(self, kind, target):
         self.base = os.path.join(vendor_dir('relay'), time.strftime('%H%M%S_') + '%s_%s' % (kind, _safe(target, 30)))
         self.part, self.seq, self.bytes, self.total, self.full = 1, 0, 0, 0, False
         self.counts, self.files, self.lock = collections.Counter(), [], threading.Lock()
+        self.werr, self.next_open, self.fh = '', 0.0, None
         self._open()
 
     def _open(self):
         p = self.base + ('' if self.part == 1 else '_%d' % self.part) + '.nwl'
-        self.fh = open(p, 'a', encoding='utf-8', newline='\n'); self.files.append(p); self.bytes = 0
+        fh, old = open(p, 'a', encoding='utf-8', errors='backslashreplace', newline='\n'), self.fh   # (wirelog._open_file)
+        self.fh = fh; self.files.append(p); self.bytes = 0
+        if old: old.close()
+
+    def _rotate(self):
+        """The next part; when it can't be opened, the one there goes on and the next is tried a second later."""
+        if time.time() < self.next_open: return
+        self.part += 1
+        try: self._open()
+        except OSError as e: self.part -= 1; self.next_open = time.time() + 1.0; self.werr = str(e)[:200]; self.counts['write_error'] += 1
 
     def rec(self, kind, **f):
         with self.lock:
             self.seq += 1; self.counts[kind] += 1
             r = {'seq': self.seq, 't': round(time.time(), 6), 'kind': kind}; r.update(f)
             if self.full or self.fh is None: return r
-            line = json.dumps(r, ensure_ascii=False, separators=(',', ':')) + '\n'
             try:
-                if self.bytes + len(line) > TAPE_ROTATE:
-                    self.fh.close(); self.part += 1; self._open()
-                self.fh.write(line); self.fh.flush(); self.bytes += len(line); self.total += len(line)
+                line = json.dumps(r, ensure_ascii=False, separators=(',', ':'), default=str) + '\n'
+                if self.bytes + len(line) > TAPE_ROTATE: self._rotate()
+                self.fh.write(line); self.fh.flush(); self.bytes += len(line); self.total += len(line); self.werr = ''
                 if self.total > TAPE_MAX:
                     self.full = True
                     self.fh.write(json.dumps({'seq': self.seq + 1, 't': time.time(), 'kind': 'mark', 'source': 'vendor',
                                               'text': 'Recording full (%d MB): the relay goes on, unrecorded' % (TAPE_MAX >> 20)}) + '\n'); self.fh.flush()
-            except OSError:
-                self.counts['write_error'] += 1
+            except (OSError, ValueError) as e:
+                self.counts['write_error'] += 1; self.werr = str(e)[:200] or type(e).__name__
             return r
 
     def close(self):
         with self.lock:
-            if self.fh: self.fh.close(); self.fh = None
+            fh, self.fh = self.fh, None
+            try: fh and fh.close()
+            except (OSError, ValueError): pass
+
+
+def _live(host, cn, side, data):
+    """NovaLCT's bytes through the relay -> tools/livestate.py (what it sets / reads back, for the app while Open Nova
+    stays off that processor). Never in the way of the bytes."""
+    try:
+        import livestate
+        livestate.feed(host, id(cn), side, data, source='NovaLCT (relay)')
+    except Exception: pass  # noqa: BLE001,S110
 
 
 class TgSide:
@@ -1232,7 +1259,9 @@ class TgSide:
             if len(b) < 20: break
             n = wirelog.frame_data_len(b[:20])
             if n > 65000: self._junk(b[:1]); b = b[1:]; continue
-            if len(b) < 20 + n: break
+            L = wirelog.frame_len(b)          # an error reply may name data it doesn't carry
+            if L is None: break
+            n = L - 20
             fr = b[:20 + n]
             if struct.unpack_from('<H', fr, 18 + n)[0] != (0x5555 + sum(fr[2:18 + n])) & 0xFFFF:
                 self._junk(b[:1]); b = b[1:]; continue
@@ -1412,20 +1441,24 @@ class Relay:
     address of a second network adapter), every byte goes on to the processor unchanged and its answers come back unchanged.
     Both directions are recorded (Tape). NovaLCT: UDP 3800 discovery asks are passed to the processor and its answer is
     returned from relay_ip; the TCP ports it names (5200, or the H's 5201+) are listened on at relay_ip. Unico: the same on
-    UDP 5600 / the HTTP + WebSocket port. COEX: XCenter is told about relay_ip:8001 (the controller's own announcement format)."""
+    UDP 5600 / the HTTP + WebSocket port. COEX: XCenter is told about relay_ip:8001 (the controller's own announcement format).
+    H web page (hweb; user, 2026-12-17: "what i want is to see all web gui stuff"): the H's own page in a browser at
+    http://relay_ip:<port>/ (status 'url'), passed to the H's port 80, with the page's WebSocket on 8080."""
     def __init__(self, kind, target, relay_ip=None, ports=None, discovery=True, disc_port=None, target_disc_port=None,
                  announce_to=None, coex_mac=None):
-        if kind not in ('lct', 'unico', 'coex'): raise ValueError('kind is lct, unico or coex')
+        if kind not in DEF_PORTS: raise ValueError('kind is lct, unico, coex or hweb')
         self.kind, self.target, self.relay_ip = kind, str(target).strip(), str(relay_ip or RELAY_IP).strip()
         if not self.target or self.target in ('0.0.0.0', self.relay_ip): raise ValueError('the processor’s address is needed (not the relay’s own)')
         if self.relay_ip in ('0.0.0.0', '', '255.255.255.255'): raise ValueError('the relay needs one address of this computer')
         self.loop = self.relay_ip.startswith('127.')
         self.disc_port = int(disc_port or DISC_PORT.get(kind, 0)); self.tdisc = int(target_disc_port or self.disc_port)
-        self.discovery, self.want_ports = bool(discovery) and kind != 'coex', [int(p) for p in ports or []]
+        self.discovery, self.want_ports = bool(discovery) and kind not in ('coex', 'hweb'), [int(p) for p in ports or []]
         self.announce_to = announce_to; self.coex_mac = coex_mac
+        self._glock, self._guests = threading.Lock(), 0          # vendor apps connected through the relay (_guest)
         self.tape = Tape(kind, self.target); self.socks, self.conns, self.stop_ev = [], [], threading.Event()
         self.st = {'clients': 0, 'opened': 0, 'up': 0, 'down': 0, 'probes': 0, 'answers': 0, 'announces': 0, 'errors': []}
         self.ports, self.started, self.notes, self.fwd = [], time.time(), [], set()   # fwd: our own pass-on sockets' ports
+        self.pmap = {}             # listened port -> the processor's port, where they differ (hweb)
 
     # ---- start / stop
     def start(self):
@@ -1440,7 +1473,11 @@ class Relay:
         if not ports and self.discovery:
             ports = self._learn_ports()
         if not ports: ports = list(DEF_PORTS[self.kind])
-        for p in ports: self._listen(p)
+        for p in ports:
+            if self.kind == 'hweb' and p == 80:
+                errs = len(self.st['errors'])
+                if any(self._listen(x, 80) for x in WEB_LISTEN): del self.st['errors'][errs:]   # 80 refused is normal: another one took it
+            else: self._listen(p)
         if not self.ports: raise OSError('the relay could not listen on %s (ports %s): %s' % (self.relay_ip, ports, '; '.join(self.st['errors'][-3:])))
         if self.discovery: self._disc_listen()
         if self.kind == 'coex': self._announce_start()
@@ -1565,13 +1602,16 @@ class Relay:
         threading.Thread(target=loop, daemon=True).start()
 
     # ---- TCP
-    def _listen(self, port):
+    def _listen(self, port, to=None):
+        """Listen on relay_ip:port, passed on to the processor's port `to` (the same one unless said)."""
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         if IS_WIN and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'): srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        try: srv.bind((self.relay_ip, port)); srv.listen(8)
+        elif not IS_WIN: srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # started again right after Stop: the same port (and address) again
+        try: srv.bind((self.relay_ip, port)); srv.listen(64 if self.kind == 'hweb' else 8)
         except OSError as e:
             srv.close(); self.st['errors'].append('TCP %s:%d: %s' % (self.relay_ip, port, e)); return False
         self.socks.append(srv); self.ports.append(port)
+        if to and to != port: self.pmap[port] = to
         proto = 'tg' if self.kind == 'lct' or port == 15200 else 'http'
         srv.settimeout(0.5)
 
@@ -1585,9 +1625,16 @@ class Relay:
         return True
 
     def _client(self, c, peer, port, proto):
-        link = '%s:%d' % (self.target, port); via = 'relay %s:%d <- %s:%d' % (self.relay_ip, port, peer[0], peer[1])
+        tport = self.pmap.get(port, port)
+        link = '%s:%d' % (self.target, tport); via = 'relay %s:%d <- %s:%d' % (self.relay_ip, port, peer[0], peer[1])
+        self._guest(+1, '%s is connected to %s through Open Nova’s relay — Open Nova leaves this processor alone until it lets go'
+                    % (FAMILY_NAMES.get(self.kind, 'A NovaStar program'), self.target))
+        try: self._carry(c, peer, tport, proto, link, via)
+        finally: self._guest(-1)                          # whatever happened above, Open Nova isn't kept away after it
+
+    def _carry(self, c, peer, tport, proto, link, via):
         t0 = time.time()
-        try: u = socket.create_connection((self.target, port), timeout=3)
+        try: u = socket.create_connection((self.target, tport), timeout=3)
         except OSError as e:
             self.tape.rec('conn', link=link, event='connect failed', error=str(e), via=via, ms=round((time.time() - t0) * 1000, 1))
             self._err('%s: can’t reach the processor: %s' % (link, e)); c.close(); return
@@ -1595,9 +1642,14 @@ class Relay:
             s.settimeout(None)
             try: s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except OSError: pass
-        pair = (c, u); self.conns.append(pair); self.st['clients'] += 1; self.st['opened'] += 1
+        pair = (c, u); self.conns.append(pair)
+        if self.stop_ev.is_set():                         # stopped while it was connecting: stop() didn't see this pair
+            for s in pair: s.close()
+            self.conns.remove(pair); return
+        self.st['clients'] += 1; self.st['opened'] += 1
         self.tape.rec('conn', link=link, event='open', via=via, ms=round((time.time() - t0) * 1000, 1))
-        wirelog.mark('Vendor relay: %s connected through the relay (%s)' % (peer[0], link), source='vendor')
+        if self.kind != 'hweb' or self.st['opened'] == 1:      # a browser opens many: one note is enough (the tape has them all)
+            wirelog.mark('Vendor relay: %s connected through the relay (%s)' % (peer[0], link), source='vendor')
         cn = Conn(self.tape, link, proto)
 
         def pump(src, dst, side, key):
@@ -1615,6 +1667,7 @@ class Relay:
                     try: cn.sides[side].feed(d)
                     except Exception as e:  # noqa: BLE001
                         self.tape.rec('err', link=link, error='recorder: %s: %s' % (type(e).__name__, e))
+                    if self.kind == 'lct': _live(self.target, cn, side, d)   # the app's live feedback (tools/livestate.py)
                 if side == 'tx': record()                 # a request is recorded before it leaves, so its echo / reply finds it
                 try: dst.sendall(d)                       # passed on unchanged
                 except OSError:
@@ -1635,11 +1688,30 @@ class Relay:
         if pair in self.conns: self.conns.remove(pair)
         self.tape.rec('conn', link=link, event='close', via=via)
 
+    def _guest(self, n, why=''):
+        """Vendor apps connected through this relay: while there is one, Open Nova's own requests leave the processor alone
+        (novalink.net_yield; netyield can't see it: the app's connection is to the relay, the relay's is Open Nova's own)."""
+        if self.kind == 'hweb': return     # a browser opens and closes connections all the time, and the H's page and the
+        with self._glock:                  # NovaLCT protocol are made to be used side by side: nothing to stay off
+            self._guests = max(0, getattr(self, '_guests', 0) + n)
+            try:
+                nl = _links()
+                if n > 0 and self._guests == 1: nl.net_yield(self.target, why, source='relay:%d' % id(self))
+                elif n < 0 and self._guests == 0: nl.net_yield(self.target, None, source='relay:%d' % id(self))
+            except Exception as e:  # noqa: BLE001 - the relay itself goes on
+                self.tape.rec('err', link=self.target, error='relay yield: %s: %s' % (type(e).__name__, e))
+
     def status(self):
         return {'kind': self.kind, 'name': FAMILY_NAMES[self.kind], 'target': self.target, 'relayIp': self.relay_ip, 'ports': self.ports,
                 'discovery': self.discovery, 'started': self.started, 'seconds': round(time.time() - self.started),
-                'files': [_rel(p) for p in self.tape.files], 'counts': dict(self.tape.counts), 'notes': self.notes,
-                'running': not self.stop_ev.is_set(), **{k: v for k, v in self.st.items()}}
+                'files': [_rel(p) for p in self.tape.files], 'full': self.tape.full, 'writeError': self.tape.werr, 'counts': dict(self.tape.counts), 'notes': self.notes,
+                'running': not self.stop_ev.is_set(), 'url': self.url(), **{k: v for k, v in self.st.items()}}
+
+    def url(self):
+        """hweb: the address to open in the browser instead of the H's own ('' for the others)."""
+        if self.kind != 'hweb': return ''
+        p = next((x for x in self.ports if self.pmap.get(x, x) == 80), self.ports[0] if self.ports else 80)
+        return 'http://%s%s/' % (self.relay_ip, '' if p == 80 else ':%d' % p)
 
 
 # ------------------------------------------------------------------ the relay as a USB / COM bridge (NovaLCT only)
@@ -1728,6 +1800,8 @@ class BridgeRelay(Relay):
         self.key, self.keeper, self.model_id, self.model, self.answer = t, None, None, '', b''
         self.st.update(frames=0, timeouts=0, refused=0, held=False)
         self.sid = 0
+        self.held_err = ''         # why _hold couldn't have it (said once)
+        self.has = False           # NovaLCT is connected through the bridge: the controller is its alone (_hold)
 
     def _open(self, wait=None):
         return self.links.open_link(self.key, None, timeout=self.wait, wait=BUSY_FOR if wait is None else wait)
@@ -1780,18 +1854,62 @@ class BridgeRelay(Relay):
         self._udp_rec('rx', (self.relay_ip, self.disc_port), self.answer, note='answer #%d made by the relay (the controller is on %s: no network answer), sent to %s:%d from %s'
                       % (self.st['answers'], self.via, a[0], a[1], self.relay_ip), made='relay')
 
+    def _hold(self, on):
+        """While NovaLCT is connected through the bridge, the controller is NovaLCT's alone: the keeper takes the link
+        exclusively as a "guest" hold, so Open Nova's own requests (Monitor, detect, a report's reads …) are refused at once
+        with the reason and never land between NovaLCT's frames (a receiving-card program update failed that way over the
+        network, 2026-12-03). NovaLCT's frames go over the keeper. When its last connection closes, Open Nova shares it again.
+        An Open Nova Send / Save still running ends first: BUSY_FOR s are waited (never under _glock: Stop needs it), then
+        the next request tries again (_pass). -> '' or why it couldn't be had."""
+        k = self.keeper
+        if k is None or on == self.has: return ''
+        if on:
+            try: k.exclusive('NovaLCT through the bridge', wait=BUSY_FOR)
+            except Exception as e:  # noqa: BLE001
+                if not self.held_err: self.held_err = str(e); self._err('the controller couldn’t be given to NovaLCT alone yet: %s' % e)
+                return '%s: %s' % (type(e).__name__, e)
+        with self._glock: return self._held(k, on)
+
+    def _held(self, k, on):
+        """_hold's result, noted (under _glock)."""
+        if on and (self.stop_ev.is_set() or self.st['clients'] <= 0):   # NovaLCT left / Stop meanwhile
+            if not self.has: k.shared()
+            return ''
+        if on and not self.has:
+            self.held_err = ''
+            k.guest = ('NovaLCT is connected to the %s through Open Nova’s bridge — Open Nova leaves it alone until NovaLCT '
+                       'disconnects (so the two never talk to it at once)' % ('NovaStar USB controller' if self.via == 'USB' else 'controller on ' + self.target[7:]))
+            self.has = True
+            wirelog.mark('Bridge: NovaLCT has %s to itself; Open Nova’s own requests wait until it disconnects' % self.key, source='vendor')
+        elif not on and self.has and (self.stop_ev.is_set() or self.st['clients'] <= 0):
+            k.guest = ''; self.has = False
+            try: k.shared()
+            except Exception: pass  # noqa: BLE001
+            wirelog.mark('Bridge: NovaLCT disconnected; Open Nova uses %s again' % self.key, source='vendor')
+        return ''
+
     def _pass(self, fr, cn, client):
         """One request over the link, in NovaLCT's order; its reply (with NovaLCT's serial again) to NovaLCT, recorded."""
         h, r, err = None, None, ''
+        if not self.has:
+            err = self._hold(True)
+            if err and not self.has and 'Busy' in err.split(':')[0]: self.st['refused'] += 1; return self._passed(fr, cn, client, None, err)
+            err = ''
         try:
-            h = self._open()
-            r = h.raw(fr, self.wait)
+            if self.has and self.keeper is not None:     # NovaLCT has it to itself: over the keeper's exclusive hold
+                r = self.keeper.raw(fr, self.wait)
+            else:
+                h = self._open()
+                r = h.raw(fr, self.wait)
         except Exception as e:  # noqa: BLE001 - LinkBusy (an Open Nova Send / Save holds it), LinkLost (unplugged) …
             err = '%s: %s' % (type(e).__name__, e)
             if 'Busy' in type(e).__name__: self.st['refused'] += 1
         finally:
             try: h and h.close()
             except Exception: pass  # noqa: BLE001 - its refusal was raised by raw already
+        return self._passed(fr, cn, client, r, err)
+
+    def _passed(self, fr, cn, client, r, err):
         p = wirelog.decode(fr); req = wirelog.summary(*p) if p else fr.hex()
         if err:
             with cn.lock: cn.pend.pop(fr[3], None)
@@ -1809,14 +1927,16 @@ class BridgeRelay(Relay):
         try: cn.sides['rx'].feed(r)                    # recorded after it went back, with the round-trip time
         except Exception as e:  # noqa: BLE001
             self.tape.rec('err', link=cn.link, error='recorder: %s: %s' % (type(e).__name__, e))
+        _live(self.key, cn, 'rx', r)
 
     def _client(self, c, peer, port, proto):
         link = self.key; via = 'relay %s:%d <- %s:%d, over %s' % (self.relay_ip, port, peer[0], peer[1], self.via)
         c.settimeout(None)
         try: c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         except OSError: pass
-        pair = (c,); self.conns.append(pair); self.st['clients'] += 1; self.st['opened'] += 1
+        with self._glock: pair = (c,); self.conns.append(pair); self.st['clients'] += 1; self.st['opened'] += 1
         self.tape.rec('conn', link=link, event='open', via=via)
+        self._hold(True)
         wirelog.mark('Vendor relay: %s connected through the relay (%s over %s)' % (peer[0], link, self.via), source='vendor')
         cn = Conn(self.tape, link, 'tg'); side = BridgeSide(cn, self, c)
         try:
@@ -1825,6 +1945,7 @@ class BridgeRelay(Relay):
                 except OSError: break
                 if not d: break
                 self.st['up'] += len(d)
+                _live(self.key, cn, 'tx', d)
                 try: side.feed(d)                        # each whole request goes over the link and is answered in order
                 except Exception as e:  # noqa: BLE001
                     self.tape.rec('err', link=link, error='bridge: %s: %s' % (type(e).__name__, e))
@@ -1835,13 +1956,16 @@ class BridgeRelay(Relay):
                     self.tape.rec('err', link=link, error='recorder: %s: %s' % (type(e).__name__, e))
             try: c.close()
             except OSError: pass
-            self.st['clients'] -= 1
-            if pair in self.conns: self.conns.remove(pair)
-            self.tape.rec('conn', link=link, event='close', via=via)
+            with self._glock:
+                self.st['clients'] -= 1
+                if pair in self.conns: self.conns.remove(pair)
+            try: self.tape.rec('conn', link=link, event='close', via=via)
+            finally: self._hold(False)                       # shared again once the last connection is gone (_held)
 
     def stop(self):
         if self.stop_ev.is_set(): return
         Relay.stop(self)
+        self._hold(False)
         k, self.keeper = self.keeper, None
         if k is not None:
             try: k.close()
@@ -1932,6 +2056,11 @@ def report_md(det=None):
         import netcap
         L += netcap.report_md()
     except Exception:  # noqa: BLE001 - the report must still be made
+        pass
+    try:
+        import netyield                                    # processors a NovaStar program holds now (Open Nova stays off them)
+        L += netyield.report_md()
+    except Exception:  # noqa: BLE001
         pass
     try:
         import usbcap

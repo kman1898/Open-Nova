@@ -24,7 +24,7 @@ Device-side protocol (REST, JSON; real units on 8088, the simulator on a free po
   port backup PUT screen/netport-backup [{screenId, screenGuid, slotId:0, backupObj:0, backupType, enableType:0,
             netportIds:[{masterNetportId, backupNetportId}]}]   backupType 0 none / 1 split / 2 sequential / 3 custom
 """
-import base64, json, math, os, re, socket, struct, sys, time, urllib.error, urllib.request
+import base64, json, math, os, re, socket, struct, sys, threading, time, urllib.error, urllib.request
 import wirelog   # the flight recorder (every REST call and discovery packet)
 import panels as panelkit   # what every family's "read all panels" shares (flatten, what differs)
 
@@ -40,6 +40,51 @@ def _num(v):
 
 class UnicoError(Exception):
     pass
+
+
+class UnicoBusy(UnicoError):
+    """A NovaStar program on this computer holds a connection to this processor (tools/netyield.py): Open Nova sent it
+    nothing. .why = the reason."""
+    busy = True
+
+
+def _yielded(host):
+    """Why Open Nova leaves this processor alone now ('' = it doesn't): the helper's own novalink (it runs as __main__,
+    vendortap._links()), never a second copy whose NET_YIELD is always empty."""
+    try:
+        import vendortap
+        return vendortap._links().net_yielded(str(host or '') + ':0', close=False) or ''
+    except Exception: return ''   # noqa: BLE001 - no helper loaded: nothing is yielded
+
+
+_BUSY_TYPES = {}
+
+
+def _busy(why):
+    """UnicoBusy that the helper's request handler also takes for its own LinkBusy: a caller outside handle() (novalink
+    calib_rest) then answers {busy: true} quietly, like a TG link the pool refused."""
+    try:
+        import vendortap
+        lb = vendortap._links().LinkBusy
+    except Exception: lb = None   # noqa: BLE001
+    t = _BUSY_TYPES.get(lb)
+    if t is None:
+        t = _BUSY_TYPES[lb] = type('UnicoBusy', (UnicoBusy, lb), {}) if isinstance(lb, type) and issubclass(lb, Exception) else UnicoBusy
+    e = t(why); e.why = why
+    return e
+
+
+def _busy_answer(why):
+    return {'ok': False, 'busy': True, 'error': why}
+
+
+def _token_refused(code, text):
+    """A request the processor refused for its token (a reboot invalidates every token: UNICO_PROTOCOL §2.2, "Request
+    token is nil" / "token is not correct"; its HTTP status / code wasn't seen live)."""
+    return code in (401, 403) or 'token' in str(text or '').lower()
+
+
+_TOKENS, _TLOCK = {}, threading.Lock()   # (host, port) -> the login token (memory only; no expiry, a reboot ends it)
 
 
 # ------------------------------------------------------------------ discovery (NOVA frame, UDP 5600)
@@ -99,9 +144,36 @@ class Unico:
         ip, self.zone = netif.split_host(host)
         self.base = 'http://%s:%d/unico/v1/' % (ip, int(port)); self.timeout = timeout; self.token = None
         self.shown = 'http://%s:%d/unico/v1/' % (host, int(port))
+        self.host, self.key = str(host), (str(host), int(port))   # the token per address as given (the same IP on two networks = two processors)
         self.calls = []                     # (method, path, body, code) for the log
+        self.keep = False                   # True: an Open Nova write already running isn't cut by a yield (as novalink's Send)
+        self.refused = ''                   # why a request here was refused (a NovaStar program holds the processor)
+
+    def _check(self):
+        """Nothing goes out while a NovaStar program on this computer holds the processor (tools/netyield.py)."""
+        if self.keep: return
+        w = _yielded(self.host)
+        if w: self.refused = w; raise _busy(w)
+
+    def _authed(self, call, path):
+        """One request; a refused token (the processor rebooted) logs in again once and repeats it."""
+        try: return call()
+        except UnicoError as e:
+            if not getattr(e, 'token_refused', False) or not self.token or 'auth/login' in path: raise
+            self._forget()
+            self.login(fresh=True)
+            return call()
+
+    def _forget(self):
+        """The kept token isn't used again: refused, or the processor was gone (a reboot ends every token)."""
+        with _TLOCK:
+            if self.token and _TOKENS.get(self.key) == self.token: _TOKENS.pop(self.key, None)
 
     def _req(self, method, path, body=None):
+        return self._authed(lambda: self._req1(method, path, body), path)
+
+    def _req1(self, method, path, body=None):
+        self._check()
         data = None if body is None else json.dumps(body, separators=(',', ':')).encode()
         r = urllib.request.Request(self.base + path, data=data, method=method, headers={'Content-Type': 'application/json'})
         if self.token: r.add_header('Authorization', self.token)
@@ -111,27 +183,43 @@ class Unico:
         try:
             with _open(r, self.timeout, self.zone) as x: raw = x.read(); code = x.status; resph = dict(x.headers.items())
         except urllib.error.HTTPError as e:
-            wirelog.http(method, self.shown + path, shown, e.code, e.read(), (time.time() - t0) * 1000, 'HTTP %d' % e.code, reqh, dict(e.headers.items()) if e.headers else None)
-            raise UnicoError('%s %s: HTTP %d' % (method, path, e.code))
+            eb = e.read()
+            wirelog.http(method, self.shown + path, shown, e.code, eb, (time.time() - t0) * 1000, 'HTTP %d' % e.code, reqh, dict(e.headers.items()) if e.headers else None)
+            err = UnicoError('%s %s: HTTP %d' % (method, path, e.code)); err.token_refused = _token_refused(e.code, (eb or b'').decode('utf-8', 'replace'))
+            raise err
         except OSError as e:
+            self._forget()
             wirelog.http(method, self.shown + path, shown, None, None, (time.time() - t0) * 1000, str(e), reqh)
             raise UnicoError('%s %s: %s' % (method, path, e))
         wirelog.http(method, self.shown + path, shown, code, raw if not login else re.sub(rb'("token"\s*:\s*")[^"]*(")', rb'\1<hidden>\2', raw), (time.time() - t0) * 1000, None, reqh, resph)
         try: j = json.loads(raw)
         except ValueError: raise UnicoError('%s %s: not JSON' % (method, path))
         self.calls.append((method, path, body, j.get('code')))
-        if j.get('code') != 0: raise UnicoError('%s %s: code %s %s' % (method, path, j.get('code'), j.get('message', '')))
+        if j.get('code') != 0:
+            err = UnicoError('%s %s: code %s %s' % (method, path, j.get('code'), j.get('message', ''))); err.token_refused = _token_refused(j.get('code'), j.get('message'))
+            raise err
         return j.get('data')
 
-    def login(self):
+    def login(self, fresh=False):
+        """The processor's token, kept per address for the next requests (one login per helper run, again only after the
+        processor refuses it). fresh = log in now."""
+        if not fresh:
+            with _TLOCK: tok = _TOKENS.get(self.key)
+            if tok: self.token = tok; return self
         self.token = None
-        self.token = self._req('POST', 'system/auth/login', {'username': 'admin', 'password': PASSWORD})['token']
+        tok = self._req('POST', 'system/auth/login', {'username': 'admin', 'password': PASSWORD})['token']
+        with _TLOCK: _TOKENS[self.key] = tok
+        self.token = tok
         return self
 
     def upload(self, path, fields, timeout=300):
         """multipart POST (cabinet/ncp/import): fields = [(name, filename|None, bytes)]"""
         import rcvfile
         body, ctype = rcvfile.multipart(fields)
+        return self._authed(lambda: self._upload1(path, body, ctype, timeout), path)
+
+    def _upload1(self, path, body, ctype, timeout):
+        self._check()
         r = urllib.request.Request(self.base + path, data=body, method='POST', headers={'Content-Type': ctype, 'timeout': '300000'})
         if self.token: r.add_header('Authorization', self.token)
         reqh = dict(r.header_items()); t0 = time.time()   # the whole multipart body is recorded (a side file when big)
@@ -139,13 +227,17 @@ class Unico:
             with _open(r, timeout, self.zone) as x: raw = x.read(); code = x.status; resph = dict(x.headers.items())
             wirelog.http('POST', self.shown + path, body, code, raw, (time.time() - t0) * 1000, None, reqh, resph); j = json.loads(raw)
         except urllib.error.HTTPError as e:
-            wirelog.http('POST', self.shown + path, body, e.code, e.read(), (time.time() - t0) * 1000, 'HTTP %d' % e.code, reqh, dict(e.headers.items()) if e.headers else None)
-            raise UnicoError('POST %s: HTTP %d' % (path, e.code))
+            eb = e.read()
+            wirelog.http('POST', self.shown + path, body, e.code, eb, (time.time() - t0) * 1000, 'HTTP %d' % e.code, reqh, dict(e.headers.items()) if e.headers else None)
+            err = UnicoError('POST %s: HTTP %d' % (path, e.code)); err.token_refused = _token_refused(e.code, (eb or b'').decode('utf-8', 'replace'))
+            raise err
         except (OSError, ValueError) as e:
-            if not isinstance(e, ValueError): wirelog.http('POST', self.shown + path, body, None, None, (time.time() - t0) * 1000, str(e), reqh)
+            if not isinstance(e, ValueError): self._forget(); wirelog.http('POST', self.shown + path, body, None, None, (time.time() - t0) * 1000, str(e), reqh)
             raise UnicoError('POST %s: %s' % (path, e))
         self.calls.append(('POST', path, '<multipart %d B>' % len(body), j.get('code')))
-        if j.get('code') != 0: raise UnicoError('POST %s: code %s %s' % (path, j.get('code'), j.get('message', '')))
+        if j.get('code') != 0:
+            err = UnicoError('POST %s: code %s %s' % (path, j.get('code'), j.get('message', ''))); err.token_refused = _token_refused(j.get('code'), j.get('message'))
+            raise err
         return j.get('data')
 
     def get(self, path): return self._req('GET', path)
@@ -549,12 +641,31 @@ def _goodbye(call):
         return True
 
 
+# Routes that only read: a yield (a NovaStar program connected to the processor meanwhile) stops them at their next request.
+# Every other route is a write: refused before it starts, never cut once running (as novalink's Send / Save).
+READS = {'/api/unico/' + r for r in ('info', 'detect', 'inputs', 'panels', 'identify', 'health', 'screen-read', 'read-layout',
+                                     'read-backup', 'presets', 'schedules')}
+
+
 def handle(path, body, log):
     if path == '/api/unico/discover':
         ds = discover(float(body.get('timeout', 2)))
         import netif   # nothing found: what the searches met (bind / send errors, the adapters searched, who holds a search port)
         return dict({'ok': True, 'devices': ds}, **({} if ds else {'search': netif.search_report(owners=True)}))
-    dev = Unico(body['host'], int(body.get('port', 8088))).login()
+    # While a NovaStar program on this computer (NovaLCT, Unico, VMP, CabinetTool …) holds a TCP connection to this
+    # processor (tools/netyield.py), Open Nova sends it nothing: {ok: false, busy: true, error: why}, the app's "Paused".
+    w = _yielded(body.get('host'))
+    if w: return _busy_answer(w)
+    dev = Unico(body['host'], int(body.get('port', 8088)))
+    dev.keep = path not in READS
+    try:
+        r = _handle(path, body, log, dev.login())
+    except UnicoBusy as e: return _busy_answer(e.why)
+    if dev.refused: return _busy_answer(dev.refused)   # a read whose parts shrugged off the refusals: busy, not half a result
+    return r
+
+
+def _handle(path, body, log, dev):
     if path == '/api/unico/info':
         return {'ok': True, 'info': dev.info()}
     if path == '/api/unico/send':

@@ -45,7 +45,10 @@ function addToCurrentPort(s, k) {
   var geom = {}; cellGeom(s).forEach(function (g) { geom[g.k] = g; });
   var rect = portKeys(s, cp.sender, cp.port).reduce(function (r, kk) { return rectUnion(r, rectOf(geom[kk])); }, null);
   rect = rectUnion(rect, rectOf(geom[k]));
-  if (rectArea(rect) > portCap(rect)) return portLabel(cp.sender, cp.port) + ' is full (' + fmt(rectArea(rect)) + ' > ' + fmt(portCap(rect)) + ' px) — Tab to the next port';
+  // counted as this port's processor counts it, like the port list (free topology: gaps are free)
+  var boxes = portKeys(s, cp.sender, cp.port).concat([k]).map(function (kk) { return geom[kk]; }), mode = loadModeOfCard(cp.sender);
+  var load = mode === 'area' ? boxes.reduce(function (a, g) { return a + g.w * g.h; }, 0) : mode === 'blocks' ? blocksLoad(boxes) : rectArea(rect);
+  if (load > portCap(rect)) return portLabel(cp.sender, cp.port) + ' is full (' + fmt(load) + ' > ' + fmt(portCap(rect)) + ' px) — Tab to the next port';
   s.manual[k] = { sender: cp.sender, port: cp.port, connect: portKeys(s, cp.sender, cp.port).length };
   return null;
 }

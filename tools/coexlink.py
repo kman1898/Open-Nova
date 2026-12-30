@@ -34,11 +34,55 @@ class CoexError(Exception):
     pass
 
 
+class CoexBusy(CoexError):
+    """A NovaStar program on this computer holds a connection to this controller (tools/netyield.py): Open Nova sent it
+    nothing. .why = the reason."""
+    busy = True
+
+
+def _yielded(host):
+    """Why Open Nova leaves this controller alone now ('' = it doesn't): the helper's own novalink (it runs as __main__,
+    vendortap._links()), never a second copy whose NET_YIELD is always empty."""
+    try:
+        import vendortap
+        return vendortap._links().net_yielded(str(host or '') + ':0', close=False) or ''
+    except Exception: return ''   # noqa: BLE001 - no helper loaded: nothing is yielded
+
+
+_BUSY_TYPES = {}
+
+
+def _busy(why):
+    """CoexBusy that the helper's request handler also takes for its own LinkBusy: a caller outside handle() (novalink
+    calib_rest) then answers {busy: true} quietly, like a TG link the pool refused."""
+    try:
+        import vendortap
+        lb = vendortap._links().LinkBusy
+    except Exception: lb = None   # noqa: BLE001
+    t = _BUSY_TYPES.get(lb)
+    if t is None:
+        t = _BUSY_TYPES[lb] = type('CoexBusy', (CoexBusy, lb), {}) if isinstance(lb, type) and issubclass(lb, Exception) else CoexBusy
+    e = t(why); e.why = why
+    return e
+
+
+def _busy_answer(why):
+    return {'ok': False, 'busy': True, 'error': why}
+
+
 class Coex:
     def __init__(self, host, port=8001, timeout=20):
         import netif   # host "ip%interface": through that interface only (the same IP on another network); recorded as given
         self.host, self.port, self.timeout = host, int(port), timeout
         self.ip, self.zone = netif.split_host(host)
+        self.keep = False                   # True: an Open Nova write already running isn't cut by a yield (as novalink's Send)
+        self.refused = ''                   # why a request here was refused (a NovaStar program holds the controller)
+
+    def _check(self):
+        """Nothing goes out while a NovaStar program on this computer holds the controller (tools/netyield.py)."""
+        if self.keep: return
+        w = _yielded(self.host)
+        if w: self.refused = w; raise _busy(w)
 
     def _open(self, rq, timeout):
         import netif
@@ -46,6 +90,7 @@ class Coex:
         return netif.urlopen(rq, timeout, self.zone)
 
     def _req(self, method, path, body=None):
+        self._check()
         data = json.dumps(body).encode() if body is not None else None
         url = 'http://%s:%d/api/v1/%s' % (self.host, self.port, path)
         rq = urllib.request.Request(url, data=data, method=method, headers={'Content-Type': 'application/json', 'Application-Id': APP_ID})
@@ -68,6 +113,7 @@ class Coex:
     def upload(self, method, path, fields, timeout=600):
         """multipart (device/cabinet/ncpfile): fields = [(name, filename|None, bytes)]"""
         import rcvfile
+        self._check()
         body, ctype = rcvfile.multipart(fields)
         url = 'http://%s:%d/api/v1/%s' % (self.host, self.port, path)
         rq = urllib.request.Request(url, data=body, method=method, headers={'Content-Type': ctype, 'Application-Id': APP_ID})
@@ -517,12 +563,31 @@ def health(dev):
 
 
 # ------------------------------------------------------------------ helper routes (novalink.py serve)
+# Routes that only read: a yield (a NovaStar program connected to the controller meanwhile) stops them at their next request.
+# Every other route is a write: refused before it starts, never cut once running (as novalink's Send / Save).
+READS = {'/api/coex/' + r for r in ('info', 'inputs', 'identify', 'detect', 'read-layout', 'health', 'screen-read', 'panels',
+                                    'read-backup', 'presets', 'schedules')}
+
+
 def handle(path, body, log):
     if path == '/api/coex/discover':
         ds = discover(float(body.get('timeout', 4)), body.get('probe') or ())
         import netif   # nothing found: what the searches met (bind / send errors, the adapters searched, who holds a search port)
         return dict({'ok': True, 'devices': ds}, **({} if ds else {'search': netif.search_report(owners=True)}))
+    # While a NovaStar program on this computer (VMP's XCenter, NovaLCT, CabinetTool …) holds a TCP connection to this
+    # controller (tools/netyield.py), Open Nova sends it nothing: {ok: false, busy: true, error: why}, the app's "Paused".
+    w = _yielded(body.get('host'))
+    if w: return _busy_answer(w)
     dev = Coex(body['host'], int(body.get('port', 8001)))
+    dev.keep = path not in READS
+    try:
+        r = _handle(path, body, log, dev)
+    except CoexBusy as e: return _busy_answer(e.why)
+    if dev.refused: return _busy_answer(dev.refused)   # a read whose parts shrugged off the refusals: busy, not half a result
+    return r
+
+
+def _handle(path, body, log, dev):
     if path == '/api/coex/info':
         return {'ok': True, 'info': dev.info()}
     if path == '/api/coex/rcv-send':                     # NCP to receiving cards (after the app's file guard)

@@ -43,11 +43,11 @@ var DRV_COEX = {
   // What each receiving card is (read-only, for the .rcfgx / NCP guard). -> {ok, cards:[{dst, port, index, cabinetId, id}]}
   identify: function (d) {
     return DRV.post('coex', '/api/coex/identify', { host: d.hw.host, port: d.hw.port })
-      .then(function (r) { return r.ok ? drvResult(true, { cards: r.cards }) : drvResult(false, { error: r.error || 'identify failed' }); });
+      .then(function (r) { return r.ok ? drvResult(true, { cards: r.cards }) : drvResult(false, { busy: !!r.busy, error: r.error || 'identify failed' }); });
   },
   detect: function (d, o) {
     return DRV.post('coex', '/api/coex/detect', { host: d.hw.host, port: d.hw.port, refresh: !o.auto }).then(function (r) {
-      if (!r.ok) return drvResult(false, { error: r.error || 'detect failed' });
+      if (!r.ok) return drvResult(false, { busy: !!r.busy, error: r.error || 'detect failed' });
       return drvResult(true, { cards: r.detected.cards.map(function (c) {
         var ports = {}; Object.keys(c.ports).forEach(function (p) { ports[p] = c.ports[p].map(function (x) { return { w: x.width, h: x.height, name: x.cabinet || x.card || '', card: x.card || '', fw: x.firmware || '' }; }); });
         return { ports: ports };
@@ -99,7 +99,7 @@ var DRV_COEX = {
   },
   readLayout: function (d) {
     return DRV.post('coex', '/api/coex/read-layout', { host: d.hw.host, port: d.hw.port }).then(function (r) {
-      return r.ok ? drvResult(true, { cabinets: r.cabinets }) : drvResult(false, { error: r.error || 'read failed' });
+      return r.ok ? drvResult(true, { cabinets: r.cabinets }) : drvResult(false, { busy: !!r.busy, error: r.error || 'read failed' });
     });
   },
   // display: device/displaymode (everything) or device/cabinet/displaymode (selected): 0 normal 1 black 2 frozen [R].
@@ -133,7 +133,7 @@ var DRV_COEX = {
   // What the controller holds now (read-only: GET screen/displayparams + screen/output, VMP's own calls on the emulator).
   readColor: function (d) {
     return DRV.post('coex', '/api/coex/screen-read', { host: d.hw.host, port: d.hw.port }).then(function (r) {
-      if (!r.ok) return drvResult(false, { error: r.error || 'read failed' });
+      if (!r.ok) return drvResult(false, { busy: !!r.busy, error: r.error || 'read failed' });
       var notes = {};
       if (!r.gamut && r.gamutName != null) notes.gamut = r.gamutName ? r.gamutName : 'no gamut chosen yet';
       var v = { brightness: r.brightness, gamma: r.gamma, colorTemp: r.colorTemp, gamut: r.gamut || null, bitDepth: r.bitDepth };
@@ -191,7 +191,7 @@ var DRV_COEX = {
   // Device info (read-only): identity, firmware, output cards, inputs with signal, the VMP lock.
   deviceInfo: function (d) {
     return DRV.post('coex', '/api/coex/info', { host: d.hw.host, port: d.hw.port }).then(function (r) {
-      if (!r.ok) return drvResult(false, { error: r.error });
+      if (!r.ok) return drvResult(false, { busy: !!r.busy, error: r.error });
       var i = r.info, cap = i.capability || {};
       return drvResult(true, { rows: [['Name', i.customName || i.name], ['Model', i.name + ' (' + i.modelId + ')'], ['Serial', i.sn], ['MAC', i.mac], ['Firmware', i.version],
         ['Output cards', i.cards.map(function (c) { return c.name + ' · ' + c.ports.length + ' ports'; }).join('; ')],
@@ -207,7 +207,7 @@ var DRV_COEX = {
   },
   monitor: function (d) {
     return DRV.post('coex', '/api/coex/health', { host: d.hw.host, port: d.hw.port }).then(function (r) {
-      return r.ok ? drvResult(true, { health: r.health }) : drvResult(false, { error: r.error || 'health failed' });
+      return r.ok ? drvResult(true, { health: r.health }) : drvResult(false, { busy: !!r.busy, error: r.error || 'health failed' });
     });
   },
   // The user's Clear (Monitor): VMP's packet-loss clear, DELETE device/cabinet/errorbit {idList} [R, VMP_TOUR: all cabinets;
@@ -224,7 +224,7 @@ var DRV_COEX = {
   correction: function (d, op) {
     if (op !== 'read') return DRV.unsupported('That correction step');
     return DRV.post('coex', '/api/hw/calib', { kind: 'coex', host: d.hw.host, port: d.hw.port, op: 'read' }).then(function (r) {
-      return r.ok ? drvResult(true, { cabinets: r.cabinets || [] }) : drvResult(false, { error: r.error || 'read failed' });
+      return r.ok ? drvResult(true, { cabinets: r.cabinets || [] }) : drvResult(false, { busy: !!r.busy, error: r.error || 'read failed' });
     });
   }
 };

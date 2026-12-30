@@ -184,5 +184,17 @@ got, took, late = run_detect(True)
 ok(got == {0: 14, 1: 14} and late is False, 'a processor silent past the end: both ports 14 cards, and it isn\'t waited for again', got, late)
 ok(took < novalink.OWED_WAIT + 1.0, 'silent past the end: one wait for the late answer at most (%.1f s)' % took)
 
+# an H5 (2026-12-29): one end probe it never answered had set late False for good; its later late answers must set it back,
+# or every read sent behind an end probe is lost and a port reads empty every other check
+srv = tg_server(chains(False)); h, pt = srv.getsockname()
+lk = novalink.TcpLink(h, pt, 2.0); lk.late = False
+novalink.detect(lk, [{'dst': 0, 'ports': 4}], lambda *a: None)   # (its own late answers arrive after it: seen by the next request)
+out = novalink.detect(lk, [{'dst': 0, 'ports': 4}], lambda *a: None)
+ok(lk.late is True, 'late answers after late had been set False: waited for again', lk.late)
+ok({p: len(c) for p, c in out[0]['ports'].items()} == {0: 14, 1: 14}, 'and the next detect on that link finds both chains whole', out)
+out = novalink.detect(lk, [{'dst': 0, 'ports': 4}], lambda *a: None)
+ok({p: len(c) for p, c in out[0]['ports'].items()} == {0: 14, 1: 14} and lk.late is True, 'and the one after (no flip-flop)', out)
+lk.close(); srv.close()
+
 print('All passed' if not fails else '%d FAILED' % fails)
 sys.exit(1 if fails else 0)

@@ -175,7 +175,7 @@ function rdSendBackup(d, opts) {
   if (!opts.noConfirm && !confirm(rdBackupConfirm(d, p))) return Promise.resolve(false);
   if (!hwBegin('send')) return Promise.resolve(false);
   rd.busy[d.id] = true; renderRedundancy();
-  return DRV.of(d).send(d, p, false).then(function (r) { return r; }, function (e) { hw.helper = false; return { ok: false, error: 'helper: ' + e.message }; }).then(function (r) {
+  return hcBefore(d, 'Before Send backup').then(function (go) { return go ? DRV.of(d).send(d, p, false) : { ok: false, error: 'stopped — what it holds couldn’t be copied' }; }).then(function (r) { return r; }, function (e) { hw.helper = false; return { ok: false, error: 'helper: ' + e.message }; }).then(function (r) {
     rd.busy[d.id] = false; hwEnd('send');
     log('backup_send', { processor: deviceLabel(d), kind: p.kind, pairs: p.list.length, cleared: p.prev ? p.prev.length : null, ok: !!r.ok, frames: r.frames, error: r.error, log: r.log });
     if (r.ok) {

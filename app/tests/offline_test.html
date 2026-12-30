@@ -170,6 +170,33 @@ function run(w, toasts, posts) {
         if (ds.some(function (s) { return s !== 'warn 1 warning'; })) bad.push('Dashboard ' + ds.join(', '));
         return bad.length ? bad.join('; ') : true;
       });
+      // the map: a click picks one cabinet (outlined, its details shown), never selects the labels as text; again = none
+      t('Monitor map: one group per cabinet, small error marks; a click picks one cabinet and shows its details in a side panel; the labels can’t be selected as text; a second click lets go', function () {
+        var bad = [], g = d.querySelector('#hmBody .hm-cab[data-cab]'), box = d.getElementById('hmPick'), svg = d.querySelector('#hmBody .hm-svg');
+        if (!g || !box || !svg) return 'no map / cabinet / details line';
+        var us = w.getComputedStyle(svg).userSelect || w.getComputedStyle(svg).webkitUserSelect;
+        if (us !== 'none') bad.push('labels selectable (' + us + ')');
+        if (w.getComputedStyle(g).cursor !== 'pointer') bad.push('cursor ' + w.getComputedStyle(g).cursor);
+        // each cabinet its own group: nested, hovering one lit up every cabinet before it (an H5, 2026-12-29)
+        if (d.querySelector('#hmBody .hm-cab .hm-cab')) bad.push('cabinet groups nested');
+        if (d.querySelector('#hmBody .hm-cab polyline, #hmBody .hm-cab .hm-break')) bad.push('cable runs inside a cabinet group');
+        // the error marks stay in a corner of the cabinet
+        Array.prototype.forEach.call(d.querySelectorAll('#hmBody .hm-mark'), function (c) {
+          var r = c.parentNode.querySelector('rect'), m = Math.min(+r.getAttribute('width'), +r.getAttribute('height'));
+          if (+c.getAttribute('r') > m * 0.15) bad.push('error dot r ' + c.getAttribute('r') + ' on a ' + m + ' cabinet');
+        });
+        g.querySelector('rect').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+        var g2 = d.querySelector('#hmBody .hm-cab.pick');
+        if (!g2 || g2.dataset.cab !== g.dataset.cab || box.hidden || !/cabinet 1/.test(box.textContent)) bad.push('pick: ' + (g2 && g2.dataset.cab) + ' "' + box.textContent + '"');
+        ['Chain', 'Temperature', 'Voltage', 'Bit errors', 'Link', 'Kept until Clear'].forEach(function (k) { if (box.textContent.indexOf(k) < 0) bad.push('side panel lacks ' + k); });
+        if (box.tagName !== 'ASIDE' || box.getBoundingClientRect().width < 200) bad.push('side panel ' + box.tagName + ' ' + Math.round(box.getBoundingClientRect().width) + ' px');
+        w.renderHealth.snap = null; d.getElementById('hmBody').dataset.key = ''; w.renderHealth();   // a redraw keeps the pick
+        var g3 = d.querySelector('#hmBody .hm-cab.pick');
+        if (!g3 || g3.dataset.cab !== g.dataset.cab || d.getElementById('hmPick').hidden) bad.push('pick lost on redraw');
+        g3 && g3.querySelector('rect').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+        if (d.querySelector('#hmBody .hm-cab.pick') || !d.getElementById('hmPick').hidden) bad.push('second click kept the pick');
+        return bad.length ? bad.join('; ') : true;
+      });
       return w.hltClear(null);
     }).then(function () { return wait(100); }).then(function () {
       return Promise.all(devs.map(function (x) { return (w.hlt.watch[x.id] || {}).inflight ? wait(400) : w.hltPoll(x); }));
@@ -179,8 +206,41 @@ function run(w, toasts, posts) {
         return !left && be === '0,0,0,0' || left + ' held, bit errors ' + be;
       });
       t('Monitor tile after Clear: "OK" (cabinets placed, read, nothing kept)', function () { var m = w.hltTile(); return m.text === 'OK' && m.cls === 'ok' || JSON.stringify(m); });
-      // ---------------------------------------------------------------- Screen settings, presets, schedules, backup, service, info
-      return Promise.all([w.DRV.of(pro).screenSet(pro, 'gamut', 'dcip3'), w.DRV.of(h5).screenSet(h5, 'gamut', 'dcip3'), w.DRV.of(pro).readColor(pro)]);
+      // the pre-show check's progress bar (user, 2026-12-30): there while it runs, each processor's step, gone when done
+      var pc = w.preCheck(), bar = d.querySelector('#hltBody .pre-prog[role=progressbar], .pre-prog[role=progressbar]'), lines = bar ? bar.querySelectorAll('.pre-step').length : 0;
+      var fake = devs.filter(function (x) { return x.hw; })[0], step = '';
+      if (fake) {
+        w.pre.stage[fake.id] = 'health'; w.pre.prog[fake.hw.host + ':' + fake.hw.port] = { what: 'Reading cabinets', done: 119, total: 402, t: 0 };
+        var o = w.preOf(fake); step = o.text + ' ' + Math.round(o.f * 100);
+        delete w.pre.prog[fake.hw.host + ':' + fake.hw.port];
+      }
+      return pc.then(function () {
+        t('Pre-show check: a progress bar while it runs, a line per linked processor with its step and count, gone when done', function () {
+          var bad = [];
+          if (!bar) bad.push('no progress bar while running');
+          else if (lines !== devs.filter(function (x) { return x.hw; }).length) bad.push(lines + ' step lines');
+          if (step !== 'Reading cabinets · 120 of 402 35') bad.push('step "' + step + '"');
+          if (w.pre.running || d.querySelector('.pre-prog') || !w.pre.result) bad.push('still running / bar left / no result');
+          return bad.length ? bad.join('; ') : true;
+        });
+        w.pre.result = null;   // later checks read the dashboard as if no check had run
+        // Read now: one cabinet from the side panel (user, 2026-12-30)
+        w.setTab('health'); w.renderHealth.snap = null; w.renderHealth();
+        var rg = d.querySelector('#hmBody .hm-cab[data-cab]');
+        if (rg) rg.querySelector('rect').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+        var key = w.hlt.mapPick, btn = d.querySelector('#hmPick [data-pickread]');
+        if (btn) btn.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+        return wait(300).then(function () {
+          t('Monitor side panel: Read now reads that one cabinet and says so', function () {
+            var box = d.getElementById('hmPick'), sp = (key || '').split(':').map(Number), dv = key && w.deviceOfCard(sp[0]);
+            var x = dv && w.hlt.by[dv.id] && w.hlt.by[dv.id].cabinets.filter(function (c) { return c.card === sp[0] && c.port === sp[1] && c.index === sp[2]; })[0];
+            return !!btn && !!x && !!x.readOne && /just now on its own/.test(box.textContent) || 'button ' + !!btn + ', key ' + key + ', read ' + !!(x && x.readOne) + ': ' + (box && box.textContent.slice(0, 160));
+          });
+          w.hlt.mapPick = null; w.hltMapPick();
+          // ---------------------------------------------------------------- Screen settings, presets, schedules, backup, service, info
+          return Promise.all([w.DRV.of(pro).screenSet(pro, 'gamut', 'dcip3'), w.DRV.of(h5).screenSet(h5, 'gamut', 'dcip3'), w.DRV.of(pro).readColor(pro)]);
+        });
+      });
     }).then(function (r) {
       t('Screen settings: what the real model offers (any gamut on VX Pro, NovaLCT’s own on H5), values read back', function () {
         return r[0].ok && /Simulated/.test(r[0].text) && !r[1].ok && r[1].unsupported && r[2].values.brightness === 100 && r[2].values.gamut === 'dcip3' || JSON.stringify(r);
@@ -269,7 +329,27 @@ function run(w, toasts, posts) {
       t('Load LUT is offered on NovaLCT screens, not on the others', function () { return !!w.document.querySelector('#scForm [data-lf="open"]') || w.$('scForm').textContent.slice(0, 120); });
       var lcH = w.lctById(w.ui.viewScreen), Lc = w.lutParse(w.lutMakeCube('warm', 17, 'warm'), 'warm.cube').lut, fit = w.lutFit(Lc, 2.8), asked = [], ops = [], kp = w.DRV.post;
       w.lf = { name: 'warm.cube', L: Lc, fit: fit, lc: lcH }; w.lfShow();
-      t('Load LUT shows how close it gets before anything is sent', function () { return !w.$('lfDlg').hidden && /average difference/.test(w.$('lfBody').textContent) && !w.$('lfGo').disabled && w.$('lfA').width > 0 || w.$('lfBody').textContent.slice(0, 200); });
+      t('Load LUT shows how close it gets before anything is sent', function () { return !w.$('lfDlg').hidden && /average ΔE/.test(w.$('lfBody').textContent) && !w.$('lfGo').disabled && w.$('lfA').width > 0 || w.$('lfBody').textContent.slice(0, 200); });
+      t('Load LUT shows the lowest greys before Send: code, table values, light on the wall (this look lifts the blacks: said)', function () {
+        var rows = [].slice.call(w.$('lfDark').rows, 2), want = w.lfDark(fit, w.lfTop(w.ccScope('screen', lcH)).top).at(8);
+        return rows.length === 10 && rows[1].cells[0].textContent === '8' && [0, 1, 2].every(function (i) { return rows[1].cells[i + 1].textContent === String(want.table[i]) && rows[1].cells[i + 4].textContent === String(Math.round(want.light[i])); }) && /too bright/.test(w.$('lfWarn').textContent) || w.$('lfDark').textContent.slice(0, 200);
+      });
+      w.lf = { name: 'dark.cube', L: Lc, fit: { tables: fit.tables.map(function (q) { return q.map(function (v, i) { return i < 25 ? Math.round(v / 2) : v; }); }), matrix: fit.matrix, gamma: 2.8, de: 1, deMax: 1, verdict: 'x', K: fit.K, approx: fit.approx }, lc: lcH }; w.lfShow();
+      t('A LUT whose dark greys are half as bright: a warning, and Send still works', function () { return !!w.$('lfWarn') && /too dark/.test(w.$('lfWarn').textContent) && !!d.querySelector('#lfDark .lf-off') && !w.$('lfGo').disabled || w.$('lfBody').textContent.slice(0, 300); });
+      // the gamma: from the screen when it is known, asked for when not (never the 2.8 default)
+      var col = lcH.color, ap = w.scrDevices(lcH).map(function (e) { var q = w.scrApplied(e.d, lcH), v = q.gamma; delete q.gamma; return [q, v]; }), rds = w.scr.read;
+      lcH.color = {}; w.scr.read = {};
+      var none = w.lfGamma(lcH); w.lf = { name: 'warm.cube', L: Lc, fit: null, lc: lcH, ask: none.ask, timer: 0 }; w.lfShow();
+      t('No gamma set on the screen: Load LUT asks for it, nothing is fitted and Send is off', function () { return none.gamma === null && w.$('lfG').value === '' && /no gamma set/.test(w.$('lfGh').textContent) && w.$('lfGo').disabled && !w.$('lfOut').innerHTML || JSON.stringify(none) + w.$('lfBody').textContent.slice(0, 200); });
+      var gi = w.$('lfG'); gi.value = '2.4'; gi.oninput();
+      t('… Send stays off until the numbers for that gamma are there', function () { return w.$('lfGo').disabled; });
+      lcH.color = { gamma: 2.4 }; t('The screen’s own gamma is the start', function () { return w.lfGamma(lcH).gamma === 2.4; });
+      ap[0][0].gamma = 2.8; t('Set 2.4 here, 2.8 on the processor: asked, not guessed', function () { var q = w.lfGamma(lcH); return q.gamma === null && /2\.4 or 2\.8/.test(q.ask) || JSON.stringify(q); });
+      lcH.color = {}; lcH.lut = { gamma: 2.4 }; delete ap[0][0].gamma; t('A LUT is on already: its gamma is the start for the next', function () { return w.lfGamma(lcH).gamma === 2.4; });
+      delete lcH.lut; lcH.color = col; ap.forEach(function (q) { if (q[1] === undefined) delete q[0].gamma; else q[0].gamma = q[1]; }); w.scr.read = rds;
+      return new Promise(function (go) { setTimeout(go, 1500); }).then(function () {
+      t('… then the LUT is fitted at the gamma typed in', function () { return w.lf.fit && w.lf.fit.gamma === 2.4 && /at gamma 2\.4/.test(w.$('lfOut').textContent) && !w.$('lfGo').disabled && w.$('lfGh').textContent === '' || w.$('lfBody').textContent.slice(0, 200); });
+      w.lf = { name: 'warm.cube', L: Lc, fit: fit, lc: lcH };
       w.$('lfDlg').hidden = true;
       w.DRV.post = function (f, path, body) { asked.push(path); if (path === '/api/hw/run') ops = body.plan.ops; return Promise.resolve({ ok: true, ports: 1, frames: 1, skipped: [] }); };
       return w.DRV_LCT.lutApply(h5, [{ card: 0, port: 0 }], { tables: fit.tables, matrix: [200, 30, 10, 10, 220, 10, 5, 15, 225] }).then(function () {
@@ -279,6 +359,7 @@ function run(w, toasts, posts) {
         });
         w.DRV.post = kp;
         return w.lfSend();
+      });
       });
     }).then(function () {
       var lcH = w.lctById(w.ui.viewScreen);
@@ -446,9 +527,33 @@ function run(w, toasts, posts) {
       w.openTestMenu(w.$('btnTest') || w.document.body);
       var tm = w.$('ctxMenu').textContent; w.closeMenu();
       t('Test menu: patterns only, no Restart', function () { return !/Restart/i.test(tm) || tm.slice(0, 200); });
+      // ---------------------------------------------------------------- every family: send, change, send again, put the first layout back (app-hwcopy.js)
+      var pb = w.ensureLct(w.newProject()); pb.name = 'Put back'; pb.mode = 'offline'; pb.procsChosen = true; w.replaceProject(pb);
+      var pids = keys.map(function (k, i) {
+        var dv = w.addProcessor(k), lc = i ? w.lctNew(dv) : w.P.lct[0], s = w.newScreen(i * 704, 0); s.screenId = lc.id; s.cols = 4; s.rows = 2; s.wiring.sender = w.cardsOfDevice(dv)[0]; s.wiring.port = 0; w.P.screens.push(s); return dv.id;
+      });
+      w.commit(); w.renderAll();
+      var realConfirm = w.confirm, res = []; w.confirm = function () { return true; };
+      return pids.reduce(function (p, id) {
+        return p.then(function () {
+          var D = function () { return w.deviceById(id); }, was = w.rbProjectSig(D());
+          return w.hwSend(D(), false).then(function (a) {
+            w.P.screens.forEach(function (s) { if (w.cardsOfDevice(D()).indexOf(s.wiring.sender) >= 0) s.y += 176; }); w.commit(); w.renderAll();
+            return w.hwSend(D(), false).then(function (b) {
+              var L = w.hcOf(D()).filter(function (c) { return c.kind === 'layout'; }), moved = w.rbProjectSig(D()) !== was; w.hc.dev = id; w.hc.what = 'all'; w.hc.sel = L[L.length - 1] && L[L.length - 1].id;
+              return w.hcGo().then(function (g) { return w.DRV.of(D()).heldLayout(D()).then(function (h) { res.push([w.deviceLabel(D()), a, b, L.length, moved, g, w.rbProjectSig(D()) === was, w.rbSig(D(), h) === was]); }); });
+            });
+          });
+        });
+      }, Promise.resolve()).then(function () {
+        w.confirm = realConfirm;
+        t('Put back: on H5, VX1000, VX1000 Pro and MX40 Pro the layout sent first comes back, in the project and on the processor', function () {
+          var bad = res.filter(function (r) { return !(r[1] && r[2] && r[3] === 1 && r[4] && r[5] && r[6] && r[7]); }); return res.length === 4 && !bad.length || JSON.stringify(res);
+        });
       var hits = toasts.filter(function (x) { return BAD.test(x); });
       row(!hits.length, 'no toast asks to link a processor' + (hits.length ? ' — ' + hits.join(' / ') : ''));
       row(!posts.length, 'nothing reached the helper’s hardware routes' + (posts.length ? ' — ' + posts.slice(0, 5).join(', ') : ''));
+      });
     });
   });
 }

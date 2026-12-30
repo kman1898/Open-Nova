@@ -249,6 +249,24 @@ for f in [f for f in files if f.startswith('tools/') and f.endswith('.py')]:
     for node in ast.walk(tree):
         for n in imported(node):
             if n in mods and n not in optional: want('tools/%s.py' % n, f)
+# …and every local module a PACKAGED tools/*.py imports is packaged too (2026-12-03: alpha.10 shipped without panels.py:
+# every COEX / Unico route failed "No module named 'panels'"; alpha.11's first build without netyield.py: no helper at all)
+try:
+    packed = set(mp.TOOLS); lost = []
+    for f in sorted(x for x in packed if x.endswith('.py')):
+        try: tree = ast.parse(open(os.path.join(HERE, f), encoding='utf-8').read())
+        except (OSError, SyntaxError): continue
+        optional = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Try) and any(isinstance(h.type, ast.Name) and h.type.id in ('ImportError', 'ModuleNotFoundError') for h in node.handlers):
+                for b in node.body:
+                    for sub in ast.walk(b): optional.update(imported(sub))
+        for node in ast.walk(tree):
+            for n in imported(node):
+                if n in mods and n not in optional and n + '.py' not in packed and n != 'make_package': lost.append('%s.py (imported by %s)' % (n, f))
+    ok(not lost, 'every local module a packaged helper file imports is in make_package TOOLS (%d packaged)' % len(packed), sorted(set(lost)))
+except NameError as e:
+    ok(False, 'package list check: %s' % e)
 missing = ['%s (needed by %s)' % (p, w) for p, w in sorted(need.items()) if p not in files]
 ok(not missing, 'every file the app, the helper and the package need is in the repository (%d checked)' % len(need), missing)
 gone = ['%s (needed by %s)' % (p, w) for p, w in sorted(need.items()) if p in files and not os.path.isfile(os.path.join(NOVA, p))]

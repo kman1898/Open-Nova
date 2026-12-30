@@ -1,9 +1,8 @@
 // app-readback.js - read the layout the processors hold back into the project ("Read from hardware").
 // User, 2026-10-11 (at the real H2 / H5): "we need a read from hardware function in the app — or better yet it auto does it
 // when you open it". Online, the project should show what the hardware holds; it never silently overwrites work:
-//   - automatic: when a linked processor holds a layout and the project has no panels on its cards, it is read in by
-//     itself (toast, Ctrl+Z undoes); when the project has panels there that differ, a bar asks: use the processor's, or keep
-//     the project's. Once per processor per session (and after each Link).
+//   - automatic (rbAuto): online, the project follows what each processor holds, layout and backup pairs, by itself (toast,
+//     Ctrl+Z undoes); only when the project was changed here since it last matched does a bar ask instead.
 //   - by hand: Hardware card ▸ Read layout (one processor), Project ▸ Read layout from processors (all linked ones).
 // NovaLCT-protocol processors return each sending card's NSSD screens (drv-lct readLayout: Standard grids with blanks,
 // Complex lists); Unico / COEX return a cabinet list, read in as one Complex screen per processor. The same screen spread
@@ -13,13 +12,14 @@
 // (a screen belongs to one processor). Backup pairs stored on the processor come along. Cabinets wired to processors that
 // weren't read stay as they are. The result goes
 // through scrModelToProject (the .scr importer's builder) and replaceProject (undoable).
-// Owns: rb, rbModelOf, rbSig, rbProjectSig, rbApply, rbRead, rbAuto, rbBar, bindReadback.
+// Owns: rb, rbModelOf, rbSig, rbProjectSig, rbApply, rbRead, rbAuto, rbSoon, rbPairSig, rbProjSigAll, rbBar, bindReadback.
 // Depends on: app-core (P, ui, $, esc, toast, uid, replaceProject, ensureLct), app-log (log), drv-core (DRV),
-// app-processors (cardsOfDevice, deviceLabel, lctDevMap), app-scr-io (toScrModel, scrModelToProject), app-hardware (hw, lctUuid), scr.js (SCR).
+// app-processors (cardsOfDevice, deviceLabel, lctDevMap), app-scr-io (toScrModel, scrModelToProject), app-hardware (hw, lctUuid, hwPairs, hwWriting),
+// app-online (olConnected, olMode), scr.js (SCR).
 // Classic script, not an ES module (see app-core.js); every top-level name is a shared global.
 'use strict';
 
-var rb = { asked: {}, pending: null };   // asked[devId] = auto-check done this session; pending = {devs, results} for the bar
+var rb = { asked: {}, pending: null, at: {}, busy: {}, agreed: {}, soon: {}, seen: {} };   // pending = {d, r, bk} for the bar; at / busy / agreed / soon: rbAuto
 
 // One processor's read-back -> screens in the .scr model's shape, with global card numbers, in the processor's own order
 // (ScreenIndex: NovaLCT's Screen 1, 2 … of it). Each carries dev (the processor), uuid (NSSD) and index.
@@ -79,8 +79,9 @@ function rbProjectSig(d) {
 }
 // Replace what the project has on these processors with what they hold. results = [{d, r (readLayout), bk (readBackup)}].
 function rbApply(results, why) {
-  var devs = results.map(function (x) { return x.d; }), cardsRead = [];
+  var devs = results.map(function (x) { return x.d; }), cardsRead = [], pairsRead = [];   // pairsRead: the cards whose backup pairs were read (a failed read keeps the project's)
   devs.forEach(function (d) { cardsRead = cardsRead.concat(cardsOfDevice(d)); });
+  results.forEach(function (x) { if (x.bk && x.bk.ok !== false && x.bk.pairs) pairsRead = pairsRead.concat(cardsOfDevice(x.d)); });
   var screens = [];
   results.forEach(function (x) { screens = screens.concat(rbModelOf(x.d, x.r)); });
   var built = scrModelToProject({ screens: screens, dvi: { graphicsWidth: P.canvasW, graphicsHeight: P.canvasH }, warnings: [] }, P.name);
@@ -145,10 +146,13 @@ function rbApply(results, why) {
   np.screens.forEach(function (s) { if (pmap[s.panelId]) s.panelId = pmap[s.panelId]; });
   // backup pairs stored on the processors
   np.backup = np.backup || { mode: 'none', pairs: [], cards: [] };
-  np.backup.pairs = (np.backup.pairs || []).filter(function (q) { return cardsRead.indexOf(q.ms) < 0 && cardsRead.indexOf(q.bs) < 0; });
+  np.backup.pairs = (np.backup.pairs || []).filter(function (q) { return pairsRead.indexOf(q.ms) < 0 && pairsRead.indexOf(q.bs) < 0; });
   results.forEach(function (x) {
     var cards = cardsOfDevice(x.d);
-    ((x.bk && x.bk.pairs) || []).forEach(function (q) { if (cards[q[0]] != null && cards[q[2]] != null) np.backup.pairs.push({ ms: cards[q[0]], mp: q[1], bs: cards[q[2]], bp: q[3] }); });
+    ((x.bk && x.bk.pairs) || []).forEach(function (q) {
+      if (q.length < 4) q = [q[0], q[1], q[0], q[2]];   // Unico / COEX: [card, port, backupPort], on the same card (as rdRead)
+      if (cards[q[0]] != null && cards[q[2]] != null) np.backup.pairs.push({ ms: cards[q[0]], mp: q[1], bs: cards[q[2]], bp: q[3] });
+    });
   });
   if (np.backup.pairs.length && (!np.backup.mode || np.backup.mode === 'none')) np.backup.mode = 'port';
   if (!np.lct.length) np.lct.push({ id: uid(), name: 'Screen 1' });
@@ -177,35 +181,62 @@ function rbRead(devs, apply) {
     return good;
   });
 }
-// Automatic, once per processor per session and after each Link: empty project there -> read it in; different -> ask.
+// Automatic (user, 2026-12-30: "read layout should not be needed … we should have auto update"): online, what a processor
+// holds is the record (NovaLCT / VMP / Unico set it up), so the project follows it by itself: at start, after a Link, every
+// minute, and soon after its cabinets change on the cable. Its layout and its backup pairs are compared with the project's;
+// a difference is read in (toast, Ctrl+Z undoes) unless the project was changed here since it last matched that processor
+// (agreed[id] = the project's signature then): that asks with the bar, so work done here is never overwritten unasked.
+// seen[id] = the processor's state last acted on: the same state again does nothing (read in, kept, or asked once).
+// Read layout (Hardware card / Project menu) stays as the forced read.
+function rbPairSig(list) { return (list || []).map(function (q) { return Array.isArray(q) ? q.join('.') : [q.ps, q.pp, q.bs, q.bp].join('.'); }).sort().join('|'); }
+function rbProjSigAll(d) { return rbProjectSig(d) + '#' + rbPairSig(hwPairs(d)); }
 function rbAuto(d) {
-  if (!d || !d.hw || rb.asked[d.id] || !DRV.of(d).readLayout || DRV.caps(d).simulated) return;
+  if (!d || !d.hw || !DRV.of(d).readLayout || DRV.caps(d).simulated || rb.busy[d.id]) return;
   if (typeof olConnected === 'function' && !olConnected(d)) return;   // online: once it answers (app-online.js olConnTick asks again)
-  rb.asked[d.id] = 1;
-  DRV.of(d).readLayout(d).then(function (r) {
-    if (!r.ok || !(r.cabinets || []).length) return;   // nothing stored there: keep the project as it is
-    var hwSig = rbSig(d, r), pjSig = rbProjectSig(d);
-    if (hwSig === pjSig) return;
-    var x = DRV.of(d);
-    return (x.readBackup ? x.readBackup(d).catch(function () { return null; }) : Promise.resolve(null)).then(function (bk) {
-      if (!pjSig) return rbApply([{ d: d, r: r, bk: bk }], 'automatic: nothing in the project on this processor');
-      rb.pending = { d: d, r: r, bk: bk }; rbBar();
-    });
-  }, function () { /* helper gone: the Hardware card says so */ });
+  if (typeof hwWriting === 'function' && hwWriting()) return;          // a Send / Save holds the link: next time
+  rb.asked[d.id] = 1; rb.busy[d.id] = 1; rb.at[d.id] = Date.now();
+  var x = DRV.of(d);
+  Promise.all([x.readLayout(d), x.readBackup ? x.readBackup(d).catch(function () { return null; }) : null]).then(function (a) {
+    rb.busy[d.id] = 0;
+    var r = a[0], bk = a[1];
+    if (!r.ok || !(r.cabinets || []).length) return;   // nothing stored there (or not readable now): keep the project as it is
+    var pairsKnown = bk && bk.ok !== false && bk.pairs;
+    var hwSig = rbSig(d, r) + '#' + (pairsKnown ? rbPairSig(bk.pairs) : rbPairSig(hwPairs(d))), pjSig = rbProjSigAll(d);
+    if (hwSig === pjSig) { rb.agreed[d.id] = pjSig; rb.seen[d.id] = hwSig; return; }
+    if (rb.seen[d.id] === hwSig) return;   // the processor hasn't changed since it was read in / kept: nothing new (no toast every minute)
+    if (rb.pending && rb.pending.d === d) { rb.pending = { d: d, r: r, bk: bk }; return rbBar(); }   // still asking: the newest reading
+    var changedHere = rb.agreed[d.id] != null && rb.agreed[d.id] !== pjSig;
+    if (!rbProjectSig(d) || !changedHere) {
+      rbApply([{ d: d, r: r, bk: bk }], !rbProjectSig(d) ? 'automatic: nothing in the project on this processor' : 'automatic: the processor’s layout changed');
+      rb.agreed[d.id] = rbProjSigAll(d); rb.seen[d.id] = hwSig;
+      return;
+    }
+    rb.seen[d.id] = hwSig; rb.pending = { d: d, r: r, bk: bk }; rbBar();
+  }, function () { rb.busy[d.id] = 0; /* helper gone: the Hardware card says so */ });
+}
+// soon after the cabinets on a processor's cables changed (app-hardware.js hwDetect): a new layout may be behind it
+function rbSoon(d) {
+  if (!d || rb.soon[d.id]) return;
+  rb.soon[d.id] = setTimeout(function () { rb.soon[d.id] = 0; rbAuto(d); }, 8000);
 }
 function rbBar() {
   var bar = $('rbBar'); if (!bar) return;
   var p = rb.pending; bar.hidden = !p;
-  if (p) $('rbText').textContent = deviceLabel(p.d) + ' holds a different layout than this project (' + (p.r.cabinets || []).length + ' cabinets on the processor).';
+  if (p) $('rbText').textContent = deviceLabel(p.d) + ' holds a different layout than this project, and the project was changed here since (' + (p.r.cabinets || []).length + ' cabinets on the processor).';
 }
 function bindReadback() {
   var bar = $('rbBar'); if (!bar) return;
-  $('rbUse').onclick = function () { var p = rb.pending; rb.pending = null; rbBar(); if (p) rbApply([p], 'chosen from the bar'); };
-  $('rbKeep').onclick = function () { var p = rb.pending; rb.pending = null; rbBar(); if (p) log('read_layout_kept_project', { processor: deviceLabel(p.d) }); };
+  $('rbUse').onclick = function () { var p = rb.pending; rb.pending = null; rbBar(); if (p) { rbApply([p], 'chosen from the bar'); rb.agreed[p.d.id] = rbProjSigAll(p.d); } };
+  $('rbKeep').onclick = function () { var p = rb.pending; rb.pending = null; rbBar(); if (p) log('read_layout_kept_project', { processor: deviceLabel(p.d) }); };   // asked again when the processor changes
   var b = $('btnReadLayout'); if (b) b.onclick = function () { rbRead(null, true); };
   // at start: once the helper answers, check every linked processor
   var tries = 0, t = setInterval(function () {
     if (hw.helper === true) { clearInterval(t); P.devices.forEach(function (d) { rbAuto(d); }); }
     else if (++tries > 30) clearInterval(t);
   }, 1000);
+  // every minute, online: each connected processor's layout again (about a second of reads on an H5's two sending cards)
+  setInterval(function () {
+    if (hw.helper !== true || (typeof olMode === 'function' && olMode() !== 'online')) return;
+    P.devices.forEach(function (d) { if (Date.now() - (rb.at[d.id] || 0) > 60000) rbAuto(d); });
+  }, 15000);
 }

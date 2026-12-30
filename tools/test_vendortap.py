@@ -389,12 +389,18 @@ def t_relay_lct():
         frames = [tg_frame(1, 0x00000002, op=0), tg_frame(2, 0x02000001, b'\xFF'), tg_frame(3, 0x0E000000, b'\x01\x02')]
         blob = b''.join(frames) + b'\x00\x13\x37'                         # plus bytes that aren't a frame
         c.sendall(blob[:7]); time.sleep(0.05); c.sendall(blob[7:30]); time.sleep(0.05); c.sendall(blob[30:])   # split anywhere
+        nl = V._links()
+        ok('through Open Nova’s relay' in nl.net_yielded(DEV + ':5200', close=False),
+           'a vendor app connected through the relay: Open Nova’s own requests leave that processor alone (%s)' % nl.net_yielded(DEV + ':5200', close=False)[:50])
         want = len(tg_frame(1, 2, b'\x4A\x7B', reply=True)) + len(tg_frame(2, 0x02000001, reply=True)) * 2 + len(frames[2])
         got = b''; end = time.time() + 3
         while len(got) < want and time.time() < end:
             try: got += c.recv(65536)
             except socket.timeout: break
         c.close(); time.sleep(0.3)
+        end = time.time() + 12                                          # the relay gives the processor 10 s to finish first
+        while nl.net_yielded(DEV + ':5200', close=False) and time.time() < end: time.sleep(0.1)
+        ok(not nl.net_yielded(DEV + ':5200', close=False), 'the vendor app disconnected: Open Nova may use the processor again')
         ok(dev.got == blob, 'processor got exactly what the vendor app sent (%d bytes)' % len(dev.got))
         ok(got == dev.sent, 'vendor app got exactly what the processor sent (%d bytes)' % len(got))
         recs = tape_records(r, lambda rs: any(x['kind'] == 'echo' for x in rs) and len([x for x in rs if x['kind'] == 'tg']) >= 6)
@@ -544,6 +550,73 @@ def t_relay_unico():
         ok(any(x['op'] == 9 for x in w) and any(x['op'] == 10 for x in w), 'ping / pong recorded')
     finally:
         r.stop(); dev.close()
+
+
+def t_relay_hweb():
+    """The H's own web page through the relay, as a browser uses it: several kept-open connections at once, compressed
+    scripts, the login and the token header of every call, a write; a listen port other than the H's."""
+    import gzip, http.client, http.server
+    js = b'var api="/api/layer/readAllList";' * 4000; seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        def log_message(self, *a): pass
+        def out(self, b, ct, enc=None):
+            self.send_response(200); self.send_header('Content-Type', ct); self.send_header('Content-Length', str(len(b)))
+            if enc: self.send_header('Content-Encoding', enc)
+            self.end_headers(); self.wfile.write(b)
+        def do_GET(self):
+            seen.append((self.path, self.headers.get('Host')))
+            if self.path.endswith('.js'): return self.out(gzip.compress(js), 'application/javascript', 'gzip')
+            self.out(b'<html><script src="/app.js"></script></html>', 'text/html')
+        def do_POST(self):
+            q = json.loads(self.rfile.read(int(self.headers['Content-Length']))); seen.append((self.path, q))
+            if self.path == '/api/user/login': return self.out(b'{"status":0,"data":{"token":"tok-SECRET-9","userName":"bob-the-user"}}', 'application/json')
+            self.out(json.dumps({'status': 0, 'msg': '', 'data': [{'layerId': 1, 'x': q.get('x', 0)}]}).encode(), 'application/json')
+    srv = http.server.ThreadingHTTPServer((DEV, 0), H); srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start(); dport = srv.server_address[1]
+    nl = V._links(); keep = V.WEB_LISTEN; fp = V.socket.create_connection; kdp = V.DEF_PORTS
+    ok(V.DEF_PORTS['hweb'] == [80, 8080], 'the H’s page (80) and its WebSocket (8080)')
+    V.WEB_LISTEN = (18880, 18881); V.DEF_PORTS = dict(kdp, hweb=[80, 18082]); wsd = HttpDevice(18082)
+    V.socket.create_connection = lambda addr, *a, **k: fp((DEV, dport) if tuple(addr) == (DEV, 80) else addr, *a, **k)   # the H's port 80
+    r = None
+    try:
+        hold = socket.socket()
+        if V.IS_WIN: hold.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        hold.bind((RIP, 18880)); hold.listen(1)                   # the first choice is taken (macOS: 127.0.0.1:80 is refused)
+        r = V.Relay('hweb', DEV, RIP).start(); st = r.status()
+        ok(r.ports == [18881, 18082] and st['url'] == 'http://%s:18881/' % RIP and not st['errors'], 'H web page: the next free port is used, the address to open says so, no error shown: %s' % st['url'])
+        res = []
+        def browse(n):
+            c = http.client.HTTPConnection(RIP, 18881, timeout=5); tok = 'tok-SECRET-9'
+            for k in range(5):
+                c.request('POST', '/api/layer/readAllList', json.dumps({'deviceId': 0, 'x': n * 100 + k}), {'Content-Type': 'application/json', 'token': tok})
+                x = c.getresponse(); res.append(json.loads(x.read())['data'][0]['x'] == n * 100 + k)
+            c.close()
+        c = http.client.HTTPConnection(RIP, 18881, timeout=5)
+        c.request('GET', '/'); page = c.getresponse().read()
+        c.request('GET', '/app.js', headers={'Accept-Encoding': 'gzip'}); got = c.getresponse().read()
+        c.request('POST', '/api/user/login', json.dumps({'username': 'OlEjflmqZcU=', 'password': 'c2VjcmV0cHc=', 'deviceId': 0}), {'Content-Type': 'application/json'})
+        tok = json.loads(c.getresponse().read())['data']['token']; c.close()
+        ts = [threading.Thread(target=browse, args=(i,)) for i in range(6)]
+        for t in ts: t.start()
+        ok(not nl.net_yielded(DEV + ':5201', close=False), 'the page in a browser doesn’t pause Open Nova (the H serves both at once)')
+        for t in ts: t.join(10)
+        ok(b'app.js' in page and gzip.decompress(got) == js and tok == 'tok-SECRET-9' and len(res) == 30 and all(res), 'page, compressed script, login and 30 calls on 6 connections arrive unchanged')
+        ok(seen[0][1] == '%s:18881' % RIP, 'the request is passed on as the browser sent it')
+        recs = tape_records(r, lambda rs: len([x for x in rs if x['kind'] == 'http']) >= 33)
+        h = [x for x in recs if x['kind'] == 'http']; alltext = json.dumps(recs)
+        ok(len(h) == 33 and all(x['url'].startswith('http://%s:80/' % DEV) and x['status'] == 200 for x in h), 'all 33 calls recorded on the H’s own address, port 80')
+        ok(not any(x in alltext for x in ('tok-SECRET-9', 'OlEjflmqZcU', 'c2VjcmV0cHc', 'bob-the-user')), 'no login or token in the recording')
+        ok(any(x['url'].endswith('/app.js') and x['resp']['n'] for x in h) and any('"x": 503' in json.dumps(x['req']) or '\\"x\\": 503' in json.dumps(x['req']) for x in h), 'scripts and request bodies recorded')
+        sent, back = http_exchange(18082)
+        ok(wsd.got == sent and back == wsd.sent and any(x['kind'] == 'ws' for x in tape_records(r, lambda rs: any(x['kind'] == 'ws' for x in rs))), 'the page’s WebSocket on its own port: unchanged both ways, recorded')
+        r.stop(); r2 = V.Relay('hweb', DEV, RIP).start(); ok(r2.ports == [18881, 18082], 'started again right away: the same address'); r2.stop()
+        hold.close()
+    finally:
+        V.WEB_LISTEN = keep; V.socket.create_connection = fp; V.DEF_PORTS = kdp; wsd.close()
+        if r: r.stop()
+        srv.shutdown(); srv.server_close()
 
 
 def t_relay_coex():
@@ -704,6 +777,30 @@ def t_relay_lossless_lct():
         r.stop(); dev.close()
 
 
+def t_relay_live():
+    """NovaLCT through the relay sets brightness on the receiving cards: the app's live feedback (tools/livestate.py) has
+    it at once, and the bytes still pass unchanged."""
+    import livestate
+    livestate.reset()
+    dev = TgDevice(13820, [5234])
+    r = V.Relay('lct', DEV, RIP, discovery=True, disc_port=13821, target_disc_port=13820).start()
+    try:
+        c = socket.create_connection((RIP, 5234), 3); c.settimeout(3)
+        w = tg_frame(5, 0x02000001, b'\xD9', dev=1)                        # receiving cards: brightness 217 = 85 %
+        c.sendall(w[:9]); time.sleep(0.05); c.sendall(w[9:])
+        end = time.time() + 3
+        while livestate.get(DEV) is None and time.time() < end: time.sleep(0.05)
+        s = livestate.get(DEV)
+        ok(s is not None and s['brightness'] == round(217 / 255, 3) and s['how'] == 'set' and 'relay' in s['by'] and s['raw'][1] == 217,
+           'relay: NovaLCT\'s brightness write is the live state at once (%s)' % s)
+        end = time.time() + 3
+        while dev.got != w and time.time() < end: time.sleep(0.05)
+        ok(dev.got == w, 'relay: the processor still got the write unchanged')
+        c.close()
+    finally:
+        r.stop(); dev.close()
+
+
 def t_relay_refusals():
     for kind, tgt, ip, why in (('nova', DEV, RIP, 'kind'), ('lct', '', RIP, 'address'), ('lct', RIP, RIP, 'address'), ('lct', DEV, '0.0.0.0', 'one address')):
         r = V.relay_start({'kind': kind, 'target': tgt, 'relayIp': ip})
@@ -725,6 +822,7 @@ class FakeLinks:
     def __init__(self, fail=None, silent=(), busy=(), location='1-3'):
         self.fail, self.silent, self.busy, self.loc = fail, set(silent), set(busy), location
         self.got, self.opened, self.closed, self.cleared, self.serial, self.bad = [], [], 0, [], 0, []
+        self.holds = []   # (exclusive name / 'shared', guest text) as the bridge takes and gives the link
         self.lock = threading.Lock()
 
     def open_link(self, host, port=None, timeout=3.0, wait=20.0, exclusive=None):
@@ -750,6 +848,12 @@ class FakeHandle:
         if addr in L.silent: time.sleep(timeout or 0.1); return None
         data = (b'\x01\x61' if addr == 2 else bytes(range(struct.unpack_from('<H', frame, 16)[0]))) if frame[10] == 0 else b''
         return tg_frame(L.serial, addr, data, reply=True)
+
+    guest = ''
+
+    def exclusive(self, name, wait=None): self.L.holds.append((name, self.guest)); return self
+
+    def shared(self): self.L.holds.append(('shared', self.guest))
 
     def close(self): self.L.closed += 1
 
@@ -805,7 +909,12 @@ def t_bridge_usb():
         ok(addrs == [2, 0x02000001, 0x0A000000, 0x0B000000, 0x10], 'the controller got the 5 requests, in order, nothing else (no junk): %s' % ['0x%X' % x for x in addrs])
         ok([x[3] for x in sent] == [2, 3, 4, 5, 6] and all(bytes(x[:3]) + bytes(x[4:-2]) == bytes(f[:3]) + bytes(f[4:-2]) for x, f in zip(sent, frames)),
            'each request went over unchanged but for the link’s own serial number')
+        ok(r.has and L.holds[:1] == [('NovaLCT through the bridge', '')] and 'Open Nova leaves it alone' in r.keeper.guest,
+           'NovaLCT connected: the keeper takes the device exclusively as a guest hold (Open Nova’s own requests refused meanwhile)')
         c.close()
+        end = time.time() + 3
+        while r.has and time.time() < end: time.sleep(0.02)
+        ok(not r.has and L.holds[-1][0] == 'shared' and r.keeper.guest == '', 'NovaLCT disconnected: shared again, the guest text cleared')
         recs = tape_records(r, lambda rs: any(x['kind'] == 'conn' and x.get('event') == 'close' for x in rs))
         tg = [x for x in recs if x['kind'] == 'tg' and not x.get('note')]
         ok(len([x for x in tg if x['dir'] == 'tx']) == 5 and len([x for x in tg if x['dir'] == 'rx']) == 3, 'recorded 5 requests and 3 replies (as NovaLCT saw them)')
@@ -828,7 +937,7 @@ def t_bridge_usb():
            'status: %s' % {k: st[k] for k in ('bridge', 'frames', 'timeouts', 'refused', 'up', 'down', 'answers', 'device', 'model')})
     finally:
         r.stop()
-    ok(L.closed >= 6 and L.cleared == [('usb:0483:5720@1-3', 'the vendor relay stopped')] and not r.status()['held'], 'stopped: every handle let go, the device closed for NovaLCT')
+    ok(L.closed >= 1 and L.cleared == [('usb:0483:5720@1-3', 'the vendor relay stopped')] and not r.status()['held'], 'stopped: the keeper (NovaLCT’s frames went over its hold) let go, the device closed for NovaLCT')
 
 
 def t_bridge_more():
@@ -857,14 +966,120 @@ def t_bridge_more():
         r.stop()
 
 
+class HoldLinks(FakeLinks):
+    """An Open Nova Send holds the controller: the first `refuse` tries to have it alone fail."""
+    refuse, took = 1, []
+
+    def open_link(self, host, port=None, timeout=3.0, wait=20.0, exclusive=None):
+        h = FakeLinks.open_link(self, host); L = self; take = h.exclusive
+        def exclusive(name, wait=None):
+            L.took.append(wait)
+            if L.refuse: L.refuse -= 1; raise LinkBusy('busy: a send is running on usb')
+            return take(name, wait)
+        h.exclusive = exclusive; return h
+
+
+def t_tape_trouble():
+    """The recording can't be written / its next file can't be opened: NovaLCT's bytes go on, its hold ends when it leaves."""
+    keep = V.TAPE_ROTATE
+    real = V.Tape._open
+    def noopen(self):
+        if self.part > 1: raise OSError(28, 'No space left on device')
+        return real(self)
+    dev = TgDevice(13830, [5235]); nl = V._links()
+    r = V.Relay('lct', DEV, RIP, ports=[5235], discovery=False).start(); L = HoldLinks(); L.refuse = 0
+    b = V.BridgeRelay('usb:', RIP, ports=[5245], discovery=False, reply_wait=0.4, links=L).start()
+    try:
+        V.Tape._open, V.TAPE_ROTATE = noopen, 1500
+        w = [tg_frame(i, 0x02000001, bytes([i]), dev=1) for i in range(12)]
+        for name, port, rel in (('relay', 5235, r), ('USB bridge', 5245, b)):
+            c = socket.create_connection((RIP, port), 3); c.settimeout(3); got = b''
+            for x in w:
+                c.sendall(x); end = time.time() + 3; n = len(got) + 20
+                while len(got) < n and time.time() < end:
+                    try: d = c.recv(65536)
+                    except OSError: break
+                    if not d: break
+                    got += d
+            ok(len(got) == 20 * len(w), '%s: the recording\'s next file can\'t be opened: NovaLCT still gets all %d answers (%d bytes)' % (name, len(w), len(got)))
+            s = rel.status()
+            ok(s['counts'].get('write_error') and s['full'] is False and len(s['files']) == 1, '%s: the status counts it; the file there goes on (%s)' % (name, s['counts'].get('write_error')))
+            c.close()
+        end = time.time() + 14                                        # (the processor side gets 10 s to finish)
+        while (nl.net_yielded(DEV + ':5235', close=False) or b.has) and time.time() < end: time.sleep(0.05)
+        ok(not nl.net_yielded(DEV + ':5235', close=False) and not b.has, 'NovaLCT gone: Open Nova isn\'t kept away any longer (relay, bridge)')
+        recs = tape_records(r)
+        ok(len([x for x in recs if x['kind'] == 'tg' and x['dir'] == 'tx']) == len(w), 'all of it is in the recording that was open')
+    finally:
+        V.Tape._open, V.TAPE_ROTATE = real, keep
+        r.stop(); b.stop(); dev.close()
+    t = V.Tape('lct', 'trouble')
+    class Full:
+        def write(self, x=''): raise OSError(28, 'No space left on device')
+        flush = close = write
+    fh, t.fh = t.fh, Full(); t.rec('mark', text='x'); w = t.werr; t.fh = fh
+    t.rec('mark', text='half a pair \ud83d'); t.rec('mark', text='after')
+    ok('No space' in w and t.werr == '', 'a full disk: werr says so until writing works again')
+    t.close(); t.fh = fh; t.rec('mark', text='x'); t.fh = Full(); t.close()
+    with open(t.files[0], encoding='utf-8') as f: ok([json.loads(x)['text'] for x in f] == ['half a pair \ud83d', 'after'], 'half a surrogate pair is written escaped; a closed file raises nothing')
+
+
+def t_relay_stop_connecting():
+    """Stop while the relay is still connecting to the processor: nothing goes through afterwards, no hold stays."""
+    dev = TgDevice(13831, [5236]); nl = V._links(); real = V.socket.create_connection; at, go = threading.Event(), threading.Event()
+    r = V.Relay('lct', DEV, RIP, ports=[5236], discovery=False).start()
+    def slow(addr, *a, **k):
+        if addr[0] != DEV: return real(addr, *a, **k)
+        s = real(addr, *a, **k); at.set(); go.wait(5); return s
+    V.socket.create_connection = slow
+    try:
+        c = real((RIP, 5236), 3); c.settimeout(2); at.wait(3)
+        r.stop(); go.set(); time.sleep(0.3)
+        try: c.sendall(tg_frame(1, 2, op=0)); d = c.recv(100)
+        except OSError: d = b''
+        ok(d == b'' and dev.got == b'', 'stopped while connecting: not one byte goes through')
+        end = time.time() + 3
+        while nl.net_yielded(DEV + ':5236', close=False) and time.time() < end: time.sleep(0.05)
+        ok(not nl.net_yielded(DEV + ':5236', close=False) and r.status()['clients'] == 0 and not r.conns, 'and Open Nova may use the processor again')
+        c.close()
+    finally:
+        V.socket.create_connection = real; go.set(); r.stop(); dev.close()
+
+
+def t_bridge_hold_later():
+    """NovaLCT connects through the bridge while an Open Nova Send runs: it gets the controller to itself once that ends."""
+    L = HoldLinks(); L.refuse, L.took = 2, []
+    r = V.BridgeRelay('usb:', RIP, ports=[5246], discovery=False, reply_wait=0.4, links=L).start()
+    try:
+        c = socket.create_connection((RIP, 5246), 3); c.settimeout(3)
+        for i in (1, 2, 3): c.sendall(tg_frame(i, 0x02000001, b'\x01'))
+        got = b''; end = time.time() + 5
+        while len(got) < 40 and time.time() < end: got += c.recv(100)
+        ok(r.has and len(L.took) == 3 and max(L.took) <= 5, 'refused twice, then had: NovaLCT\'s next request tries again (waits %s s)' % L.took)
+        ok([got[3], got[23]] == [2, 3] and r.status()['refused'] == 1 and len(L.got) == 3, 'the request during the Send isn\'t passed on, the next ones are answered')
+        errs = [x for x in tape_records(r) if x['kind'] == 'err' and 'given to NovaLCT alone' in x['error']]
+        ok(len(errs) == 1, 'said once in the recording')
+        c.close(); end = time.time() + 3
+        while r.has and time.time() < end: time.sleep(0.02)
+        ok(not r.has, 'NovaLCT gone: shared again')
+        # Stop doesn't wait for a hold that is still being waited for
+        L.refuse = 0; wait, slow = threading.Event(), L
+        k = r.keeper; k.exclusive = lambda name, wait_=None, **kw: (wait.wait(4), k)[1]
+        c = socket.create_connection((RIP, 5246), 3); time.sleep(0.2); t0 = time.time(); r.stop(); dt = time.time() - t0
+        wait.set(); time.sleep(0.2)
+        ok(dt < 2 and not r.has, 'Stop while the hold is being waited for: at once (%.1f s), nothing held after it' % dt)
+        c.close()
+    finally: r.stop()
+
+
 def t_report():
     md = '\n'.join(V.report_md({'apps': [{'name': 'NovaLCT', 'version': '5.9.2', 'running': [1], 'service': '', 'talksTo': ['192.168.0.10:5200'], 'listens': []}],
                                  'capture': {'wireshark': '', 'dumpcap': '', 'tcpdump': '', 'npcap': {'installed': False}}, 'note': ''}))
     ok('## NovaStar apps on this computer' in md and '| NovaLCT | 5.9.2 | yes (PID 1) | 192.168.0.10:5200 |' in md and 'vendor/captures/' in md, 'REPORT.md section')
 
 
-for t in (t_parsing, t_scrub, t_logs, t_generic_detect, t_generic_logs, t_import, t_dumpcap, t_relay_lct, t_relay_unico, t_relay_coex, t_relay_lossless_http, t_relay_lossless_lct,
-          t_relay_refusals, t_bridge_parts, t_bridge_usb, t_bridge_more, t_report):
+for t in (t_parsing, t_scrub, t_logs, t_generic_detect, t_generic_logs, t_import, t_dumpcap, t_relay_lct, t_relay_unico, t_relay_hweb, t_relay_coex, t_relay_lossless_http, t_relay_lossless_lct, t_relay_live,
+          t_relay_refusals, t_bridge_parts, t_bridge_usb, t_bridge_more, t_tape_trouble, t_relay_stop_connecting, t_bridge_hold_later, t_report):
     try: t()
     except Exception as e:  # noqa: BLE001
         import traceback; traceback.print_exc(); ok(False, '%s raised %s: %s' % (t.__name__, type(e).__name__, e))

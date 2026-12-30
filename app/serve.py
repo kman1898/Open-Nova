@@ -22,7 +22,8 @@ the app lists only the current project's workspace). A project without one gets 
 else online when a processor is linked to hardware, offline when it has processors but none linked, online when empty.
 
 Endpoints
-  GET  /<file>              static files under this folder
+  GET  /<file>              static files under this folder; never the data folder (projects, logs), and version.json without the
+                            reports' upload link and the unlock hashes
   GET  /api/project         the current project (404 if none yet); headers X-Rev = its revision, X-Project = its id
   PUT  /api/project         save a project (body = JSON; headers X-Client = sender id, X-Project = the project's id - the
                             current one when missing, 410 when it was removed -, X-Project-Name = its name, URL-encoded,
@@ -73,6 +74,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -97,6 +99,7 @@ TS_RX = re.compile(r'^\{\s*"timestamp"\s*:\s*"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\
 ID_RX = re.compile(r'^[a-z0-9]{1,32}$')
 REMOVED_RX = re.compile(r'_([a-z0-9]{1,32})(?:_\d{8}_\d{6})?$')   # <name>_<id>[_<stamp>] in projects/removed/
 REMOVED_FILE_RX = re.compile(r'^[A-Za-z0-9 _.-]{1,120}$')
+PRIVATE_TOP = ('data', 'data-home')        # folders beside the app's files that are never served: the projects and logs have their own /api/ routes
 ERR_ENDED_MAX, ERR_GONE_MAX = 500, 1000     # kept monitor errors: every open one + the newest 500 ended; cleared alarm-log times
 
 
@@ -128,6 +131,15 @@ def mode_of(o):                 # a project's workspace (see the top): its "mode
     devs = [d for d in (o.get('devices') if isinstance(o.get('devices'), list) else []) if isinstance(d, dict)]
     if any(isinstance(d.get('hw'), dict) and d['hw'].get('kind') != 'offline' for d in devs): return 'online'
     return 'offline' if devs else 'online'
+
+
+class CutBody(Exception):
+    """The browser went away (or the network dropped) before the whole request body arrived: nothing of it is used."""
+
+
+def is_project(data):           # a whole project: a JSON object (a cut-off or empty save is not one)
+    try: return isinstance(json.loads(data.decode('utf-8-sig')), dict)
+    except (ValueError, RecursionError): return False
 
 
 def mode_in(data):              # the workspace of a project sent as bytes
@@ -206,9 +218,12 @@ class Server:
         with open(tmp, 'w', encoding='utf-8', newline='\n') as f: json.dump(self.idx, f, ensure_ascii=False, separators=(',', ':'))
         os.replace(tmp, self.idxf)
 
-    def write_file(self, path, data):
+    def write_file(self, path, data):   # the old file stays whole until the new one is on the disk (a crash or a power cut in between)
         tmp = path + '.tmp'
-        with open(tmp, 'wb') as f: f.write(data)
+        with open(tmp, 'wb') as f:
+            f.write(data); f.flush()
+            try: os.fsync(f.fileno())
+            except OSError: pass         # a drive that can't: as before
         os.replace(tmp, path)
 
     def load_projects(self):
@@ -371,6 +386,16 @@ def reveal(path):
     else: subprocess.Popen(['xdg-open', path])
 
 
+def public_version(data):
+    """version.json as browsers get it: without the reports' upload link (the app only shows its host, from the helper's
+    /api/hw/alpha/state; the helper reads the file itself to send) and the unlock hashes (from the same state)."""
+    try: v = json.loads(data.decode('utf-8-sig'))
+    except ValueError: return b'{}'
+    if isinstance(v, dict):
+        for k in ('reportUpload', 'unlock'): v.pop(k, None)
+    return (json.dumps(v, indent=1, ensure_ascii=False) + '\n').encode('utf-8')
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     S = None                           # the Server
@@ -401,7 +426,23 @@ class Handler(BaseHTTPRequestHandler):
     def body(self):
         n = int(self.headers.get('Content-Length') or 0)
         if n > MAX_BODY: raise ValueError('too large')
-        return self.rfile.read(n) if n > 0 else b''
+        data = self.rfile.read(n) if n > 0 else b''
+        if len(data) < n: raise CutBody('%d of %d bytes arrived' % (len(data), n))
+        return data
+
+    def stream(self, code, ctype, f, n, extra=None):
+        """n bytes of the open file / answer f, piece by piece (a report's .zip can be hundreds of MB). Past the headers
+        nothing else can be said: when f ends early the connection is closed, and the browser sees a failed download."""
+        self.send_response(code)
+        for k, v in dict({'Content-Length': str(n), 'Cache-Control': 'no-store', 'Connection': 'close', 'Content-Type': ctype}, **(extra or {})).items(): self.send_header(k, v)
+        self.end_headers(); self.close_connection = True
+        try:
+            while n > 0 and self.command != 'HEAD':
+                b = f.read(min(n, 1 << 18))
+                if not b: raise OSError('%d bytes missing' % n)
+                self.wfile.write(b); n -= len(b)
+        except Exception as e:  # noqa: BLE001 - the browser cancelled, or the helper stopped
+            self.S.log('download_cut', {'path': self.path.split('?')[0], 'error': '%s: %s' % (type(e).__name__, e), 'ip': self.ip()})
 
     def do_GET(self): self.route()
     def do_HEAD(self): self.route()
@@ -446,20 +487,30 @@ class Handler(BaseHTTPRequestHandler):
             if m == 'PUT' and rel.startswith('out/'):          # test hook: this computer only
                 if not self.is_local() or not path.startswith(os.path.join(ROOT, 'out') + os.sep): return self.reply(403)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path, 'wb') as f: f.write(self.body())
+                data = self.body()
+                with open(path, 'wb') as f: f.write(data)
                 return self.reply(204)
-            if m in ('GET', 'HEAD') and inside and os.path.isfile(path):
+            if m in ('GET', 'HEAD') and inside and os.path.isfile(path) and not self.private(path):
                 ext = os.path.splitext(path)[1].lower()
                 with open(path, 'rb') as f: data = f.read()
+                if os.path.samefile(path, os.path.join(ROOT, 'version.json')): data = public_version(data)
                 return self.reply(200, TYPES.get(ext, 'application/octet-stream'), data)
             if rel.startswith('api/'): S.log('api_not_found', {'method': m, 'path': '/' + rel, 'ip': self.ip()})
             return self.reply(404, 'text/plain', b'Not found')
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return
+        except CutBody as e:
+            S.log('request_cut', {'method': self.command, 'path': self.path.split('?')[0], 'error': str(e), 'ip': self.ip()})
+            try: self.reply(400, 'text/plain', b'the request was cut off')
+            except OSError: pass
         except Exception as e:  # noqa: BLE001 - one bad request must never stop the server
             S.log('http_error', {'status': 500, 'method': self.command, 'path': self.path.split('?')[0], 'error': str(e), 'ip': self.ip()})
             try: self.reply(500, 'text/plain', str(e).encode('utf-8', 'replace'))
             except OSError: pass
+
+    def private(self, path):   # the data folder (projects, logs), wherever it is, and its usual names beside the app's files
+        top = os.path.relpath(path, ROOT).split(os.sep)[0].lower()
+        return top in PRIVATE_TOP or os.path.normcase(path).startswith(os.path.normcase(os.path.realpath(self.S.data)) + os.sep)
 
     # ---------------------------------------------------------------- hardware helper pass-through
     def helper(self, rel):
@@ -478,6 +529,9 @@ class Handler(BaseHTTPRequestHandler):
         if data is not None: req.add_header('Content-Type', 'application/json')
         try:
             with LOCAL.open(req, timeout=HELPER_TIMEOUT) as r:
+                cd = r.headers.get('Content-Disposition')
+                if cd and (r.headers.get('Content-Length') or '').isdigit():   # a download: passed on as it comes, with its name
+                    return self.stream(r.status, r.headers.get('Content-Type') or 'application/octet-stream', r, int(r.headers['Content-Length']), {'Content-Disposition': cd})
                 return self.reply(r.status, 'application/json', r.read())
         except urllib.error.HTTPError as e:
             return self.reply(e.code, 'application/json', e.read())
@@ -519,8 +573,9 @@ class Handler(BaseHTTPRequestHandler):
         if rel.startswith('api/hw/report/download') and m == 'GET':
             try: path = alpha.report_path((parse_qs(urlsplit(self.path).query).get('name') or [''])[0])
             except KeyError as e: return self.json_reply(404, {'ok': False, 'error': str(e)})
-            with open(path, 'rb') as f: b = f.read()
-            return self.reply(200, 'application/zip', b, {'Content-Disposition': 'attachment; filename="%s"' % os.path.basename(path)})
+            with open(path, 'rb') as f:
+                self.stream(200, 'application/zip', f, os.fstat(f.fileno()).st_size, {'Content-Disposition': 'attachment; filename="%s"' % os.path.basename(path)})
+            return True
         return None
 
     # ---------------------------------------------------------------- logs
@@ -559,6 +614,9 @@ class Handler(BaseHTTPRequestHandler):
         S = self.S
         data = self.body()
         frm = re.sub(r'[^A-Za-z0-9_-]', '', self.headers.get('X-Client') or '')
+        if not is_project(data):   # never over the good one: no new revision, nobody told; the browser says so and tries again
+            S.log('project_save_refused', {'why': 'not a whole project (%d bytes)' % len(data), 'from': frm, 'ip': self.ip()})
+            return self.reply(400, 'text/plain', b'the project must be a JSON object')
         want, name = (self.headers.get('X-Project') or '').strip(), clean_name(unquote(self.headers.get('X-Project-Name') or ''))
         mode = self.headers.get('X-Project-Mode') if self.headers.get('X-Project-Mode') in ('online', 'offline') else ''
         with S.proj_lock:
@@ -593,11 +651,11 @@ class Handler(BaseHTTPRequestHandler):
         g = lambda k: (q.get(k) or [''])[0]
         frm = re.sub(r'[^A-Za-z0-9_-]', '', self.headers.get('X-Client') or '')
         pid, info = g('id').strip(), {}
+        data = self.body() if act == 'new' else b''   # before the lock: a slow browser must not hold up the others
         with S.proj_lock:
             e = S.entry(pid) if pid else None
             if act == 'new':
-                data = self.body()
-                if not data.lstrip().startswith(b'{'): return self.json_reply(400, {'ok': False, 'error': 'the project must be JSON'})
+                if not is_project(data): return self.json_reply(400, {'ok': False, 'error': 'the project must be JSON'})
                 pid = S.new_id(); S.write_file(S.pfile(pid), data); S.revs[pid] = 1
                 with open(S.pfile(pid, '.rev'), 'w', encoding='utf-8') as f: f.write('1')
                 md = g('mode') if g('mode') in ('online', 'offline') else mode_in(data)
@@ -655,12 +713,13 @@ class Handler(BaseHTTPRequestHandler):
             if origin and origin != 'http://' + (self.headers.get('Host') or ''):
                 S.log('errors_refused', {'ip': self.ip(), 'origin': origin})
                 return self.json_reply(403, {'ok': False, 'error': 'refused: not the app\'s own page'})
+        raw = self.body() if m == 'POST' else b''
         with S.proj_lock:
             pid = (q.get('project') or [''])[0].strip() or S.idx['current']
             if not pid or not S.entry(pid): return self.json_reply(404 if m == 'GET' else 410, {'ok': False, 'error': 'no such project'})
             doc = S.errors_read(pid)
             if m == 'GET': doc['project'] = pid; return self.json_reply(200, doc)
-            try: ch = json.loads(self.body().decode('utf-8-sig'))
+            try: ch = json.loads(raw.decode('utf-8-sig'))
             except ValueError: ch = None
             if not isinstance(ch, dict): return self.json_reply(400, {'ok': False, 'error': 'the change must be a JSON object'})
             n = errors_merge(doc, ch)
@@ -681,6 +740,7 @@ class Handler(BaseHTTPRequestHandler):
                 S.log('preview_refused', {'ip': self.ip(), 'origin': origin})
                 return self.json_reply(403, {'ok': False, 'error': 'refused: not the app\'s own page'})
         sid = re.sub(r'[^A-Za-z0-9_-]', '', (q.get('screen') or [''])[0])[:40]
+        data = self.body() if m == 'PUT' else b''
         with S.proj_lock:
             pid = (q.get('project') or [''])[0].strip() or S.idx['current']
             if not pid or not S.entry(pid) or not sid: return self.json_reply(404, {'ok': False, 'error': 'no such project / screen'})
@@ -689,7 +749,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not os.path.isfile(f): return self.reply(404, 'text/plain', b'no picture')
                 with open(f, 'rb') as fh: data = fh.read()
                 return self.reply(200, 'image/jpeg', data)
-            data = self.body()
             if len(data) < 4 or data[:2] != b'\xff\xd8' or len(data) > 8 * 1024 * 1024:
                 return self.json_reply(400, {'ok': False, 'error': 'a JPEG of at most 8 MB'})
             S.write_file(f, data)
@@ -718,6 +777,9 @@ class Handler(BaseHTTPRequestHandler):
                 n = len(S.sse)
             S.log('events_disconnect', {'ip': self.ip(), 'open': n})
             self.close_connection = True
+
+
+ThreadingHTTPServer.request_queue_size = 256   # connections waiting to be answered: the default 5 refuses some of a page's ~70 files when a few devices open the app at once (a half-loaded page, 2026-12-21)
 
 
 class DualStackServer(ThreadingHTTPServer):
@@ -791,6 +853,12 @@ def main(argv):
         return 1
     for x in servers: x.daemon_threads = True
     httpd = servers[0]
+    if os.environ.get('OPENNOVA_PARENT'):          # started by opennova.py: ends with it (its window closed, killed, a crash)
+        try:
+            if TOOLS not in sys.path: sys.path.insert(0, TOOLS)
+            import netif
+            netif.watch_parent()
+        except Exception as e: S.log('parent_not_watched', {'error': str(e)})  # noqa: BLE001
     adds = [] if S.local_only else addresses(port) if plan['hosts'] is None else ['http://%s:%d/' % (h, port) for h in plan['hosts'][1:]]
     print('Serving %s on http://localhost:%d/' % (ROOT, port))
     for x in adds: print('                 and %s' % x)

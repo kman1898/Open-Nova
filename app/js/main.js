@@ -67,6 +67,8 @@ bindSchedule();    // the Schedule tab (app-schedule.js)
 bindAlpha();       // version, the alpha's intro / read-only / Report a problem, first-contact snapshots (app-alpha.js)
 bindVendor();      // Tools ▸ Vendor Apps: NovaLCT / VMP / Unico here, their logs, Wireshark captures, the relay (app-vendor.js)
 bindLut3d();       // File ▸ Open LUT…: a 3-D LUT as a small 3-D picture, view only (app-lut3d.js)
+bindHwCopy();   // Hardware card ▸ Put back…: what a processor held before each Send (app-hwcopy.js)
+bindColorCopy();   // Screen Settings ▸ Saved colours: a copy before every change, and the way back (app-colorcopy.js)
 bindLutFit();      // Screen Settings ▸ Load LUT…: a LUT as curves + gamut on NovaLCT cards (app-lutfit.js)
 bindGamut();       // Screen Settings ▸ Custom gamut…: NovaLCT's Configure Color Space (app-gamut.js)
 fixSel();

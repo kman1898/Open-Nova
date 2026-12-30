@@ -46,11 +46,11 @@ var DRV_UNICO = {
   // What each receiving card is (read-only, for the .rcfgx / NCP guard). -> {ok, cards:[{dst, port, index, cabinetId, id}]}
   identify: function (d) {
     return DRV.post('unico', '/api/unico/identify', { host: d.hw.host, port: d.hw.port })
-      .then(function (r) { return r.ok ? drvResult(true, { cards: r.cards }) : drvResult(false, { error: r.error || 'identify failed' }); });
+      .then(function (r) { return r.ok ? drvResult(true, { cards: r.cards }) : drvResult(false, { busy: !!r.busy, error: r.error || 'identify failed' }); });
   },
   detect: function (d, o) {
     return DRV.post('unico', '/api/unico/detect', { host: d.hw.host, port: d.hw.port, refresh: !o.auto }).then(function (r) {
-      if (!r.ok) return drvResult(false, { error: r.error || 'detect failed' });
+      if (!r.ok) return drvResult(false, { busy: !!r.busy, error: r.error || 'detect failed' });
       var ports = {};
       r.detected.ports.forEach(function (p) { ports[p.port] = p.cabinets.map(function (c) { return { w: c.width, h: c.height, name: c.cabinet || '', card: c.card || '', fw: c.firmware || '', chip: c.chip || '' }; }); });
       return drvResult(true, { cards: [{ ports: ports }] });
@@ -84,7 +84,7 @@ var DRV_UNICO = {
   },
   readLayout: function (d) {
     return DRV.post('unico', '/api/unico/read-layout', { host: d.hw.host, port: d.hw.port }).then(function (r) {
-      return r.ok ? drvResult(true, { cabinets: r.cabinets }) : drvResult(false, { error: r.error || 'read failed' });
+      return r.ok ? drvResult(true, { cabinets: r.cabinets }) : drvResult(false, { busy: !!r.busy, error: r.error || 'read failed' });
     });
   },
   // display / test on cabinets (helper /api/unico/cabinets): display-mode 0 normal 1 black 2 frozen; test-pattern 1 normal,
@@ -120,7 +120,7 @@ var DRV_UNICO = {
   // adjustment.brightness / gamma / colorTemperature, selectGamut.presetGamut, colorDepth.preset). -> {ok, values, notes, mixed}.
   readColor: function (d) {
     return DRV.post('unico', '/api/unico/screen-read', { host: d.hw.host, port: d.hw.port }).then(function (r) {
-      if (!r.ok) return drvResult(false, { error: r.error || 'read failed' });
+      if (!r.ok) return drvResult(false, { busy: !!r.busy, error: r.error || 'read failed' });
       var g = null, notes = {};
       Object.keys(DRV_UNICO.GAMUTS).forEach(function (k) { if (DRV_UNICO.GAMUTS[k] === r.gamut) g = k; });
       if (g === null && r.gamut != null) notes.gamut = r.gamut === 12 ? 'a custom gamut' : r.gamut === 254 ? 'set by colour temperature' : 'gamut type ' + r.gamut;
@@ -174,7 +174,7 @@ var DRV_UNICO = {
   mapping: function (d, on) { return DRV_UNICO.cab(d, { action: 'mapping', on: !!on }, 'Mapping ' + (on ? 'on' : 'off')); },
   deviceInfo: function (d) {
     return DRV.post('unico', '/api/unico/info', { host: d.hw.host, port: d.hw.port }).then(function (r) {
-      if (!r.ok) return drvResult(false, { error: r.error });
+      if (!r.ok) return drvResult(false, { busy: !!r.busy, error: r.error });
       var i = r.info;
       return drvResult(true, { rows: [['Name', i.name], ['Model ID', i.modelId], ['Serial', i.sn], ['Firmware', i.version || '—'], ['MAC / IP', (i.mac || '—') + ' · ' + (i.ip || '—')],
         ['Ports', i.ports.length], ['LED screens', i.screens.map(function (s) { return s.name; }).join(', ') || '—'], ['Placed cabinets', i.placedCabinets.length],
@@ -188,7 +188,7 @@ var DRV_UNICO = {
   },
   monitor: function (d) {
     return DRV.post('unico', '/api/unico/health', { host: d.hw.host, port: d.hw.port }).then(function (r) {
-      return r.ok ? drvResult(true, { health: r.health }) : drvResult(false, { error: r.error || 'health failed' });
+      return r.ok ? drvResult(true, { health: r.health }) : drvResult(false, { busy: !!r.busy, error: r.error || 'health failed' });
     });
   },
   // The user's Clear: Unico's own "Clear Errors" (POST ucenter/monitor/cabinet/error-bit/delete) was never seen live
@@ -203,7 +203,7 @@ var DRV_UNICO = {
   correction: function (d, op, o) {
     if (op !== 'read' && op !== 'switch') return DRV.unsupported('That correction step');
     return DRV.post('unico', '/api/hw/calib', { kind: 'unico', host: d.hw.host, port: d.hw.port, op: op, mode: (o || {}).mode }).then(function (r) {
-      return r.ok ? drvResult(true, { cabinets: r.cabinets || [], writes: op === 'switch' ? 1 : 0 }) : drvResult(false, { error: r.error || op + ' failed' });
+      return r.ok ? drvResult(true, { cabinets: r.cabinets || [], writes: op === 'switch' ? 1 : 0 }) : drvResult(false, { busy: !!r.busy, error: r.error || op + ' failed' });
     });
   }
 };

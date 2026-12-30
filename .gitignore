@@ -65,6 +65,12 @@
 !/tools/usbauto.py
 !/tools/netcap.py
 !/tools/netcap_worker.py
+!/tools/netyield.py
+!/tools/livestate.py
+!/tools/livetap.py
+!/tools/test_livestate.py
+!/tools/hwebmap.py
+!/tools/hweb_api.json
 !/tools/usbpcap.json
 !/tools/rcvfile.py
 !/tools/rcvguard.py
@@ -86,7 +92,10 @@
 !/tools/test_usbcap.py
 !/tools/test_usbauto.py
 !/tools/test_netcap.py
+!/tools/test_netyield.py
+!/tools/test_hwebmap.py
 !/tools/test_h9report.py
+!/tools/test_h5report.py
 !/tools/test_netif.py
 !/tools/test_sysdiag.py
 !/tools/test_starter.py
@@ -94,6 +103,7 @@
 !/tools/test_alpha.py
 !/tools/test_coex_panels.py
 !/tools/test_unico_panels.py
+!/tools/test_http_yield.py
 !/tools/test_lct_panels.py
 !/tools/panels.py
 !/tools/test_vendortap.py
@@ -110,6 +120,7 @@
 !/tools/repo_files.py
 !/tools/run_tests.py
 !/tools/browser_tests.py
+!/tools/color_e2e.py
 !/tools/smoke_package.py
 !/tools/fake_hweb.py
 

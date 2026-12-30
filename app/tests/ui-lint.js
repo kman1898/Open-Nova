@@ -4,7 +4,7 @@
 //   uiLint()          -> [[kind, element, detail]] for what is on screen now
 // Kinds: offscreen-x (outside the window and not in a scroll box), clipped-text (text cut off — fine when the element
 // ends in "…" on purpose and has a title), overlap (sibling controls / tree rows drawn on top of each other),
-// touching-selected (two selected tree rows with no gap: they read as one block), collapsed (a column or pane squeezed to
+// covered (a control under another element: it can't be clicked there), touching-selected (two selected tree rows with no gap: they read as one block), collapsed (a column or pane squeezed to
 // almost nothing). Read-only; changes nothing but the tab.
 'use strict';
 
@@ -41,6 +41,20 @@ function uiLint() {
       if (ox > 2 && oy > 2) out.push(['overlap', name(list[i]), name(list[j])]);
       else if (list[i].matches('.tn.on') && list[j].matches('.tn.on') && Math.abs(a.bottom - b.top) < 1) out.push(['touching-selected', name(list[i]), name(list[j])]);
     }
+  });
+  // a control hidden under something that isn't its own (absolutely placed neighbours: the sibling test above misses them)
+  els.filter(function (e) { return e.matches('button, select, input, a[href]') && getComputedStyle(e).visibility !== 'hidden'; }).forEach(function (e) {
+    var r = e.getBoundingClientRect(); if (r.left < 0 || r.top < 0 || r.right > W || r.bottom > innerHeight) return;
+    for (var p = e.parentElement; p; p = p.parentElement) {   // scrolled out of its box: not covered
+      var q = p.getBoundingClientRect(), cs = getComputedStyle(p);
+      if (cs.overflowX + cs.overflowY !== 'visiblevisible' && (r.left < q.left - 1 || r.right > q.right + 1 || r.top < q.top - 1 || r.bottom > q.bottom + 1)) return;
+    }
+    [0.2, 0.5, 0.8].some(function (fx) {
+      var top = document.elementFromPoint(r.left + r.width * fx, r.top + r.height / 2), lab = top && top.closest('label');
+      if (!top || top === e || e.contains(top) || top.contains(e) || (lab && lab.contains(e)) || (e.matches('input') && (top.tagName === 'I' || top.parentElement === e.parentElement && !top.matches('button')))) return false;
+      if (top.closest('#toast, .toast, .logdlg, .menu, .view-menu, [role=menu], .mb-item, .menubar, #srvCover') && !e.closest('#toast, .toast, .logdlg, .menu, .view-menu, [role=menu], .mb-item, .menubar, #srvCover')) return false;   // a dialog, menu or message is meant to be on top
+      out.push(['covered', name(e), 'under ' + name(top)]); return true;
+    });
   });
   var seen = {};
   return out.filter(function (x) { var k = x.join('|'); if (seen[k]) return false; seen[k] = 1; return true; });

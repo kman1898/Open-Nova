@@ -537,6 +537,11 @@ body.ol-none #modLayout #portList, body.ol-none #modLayout > .panel.right > * { 
 /* Pre-show check + alarm help (app-preshow.js, app-alarms.js) */
 .pre-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; background: rgba(127,127,127,.06); }
 .pre-h { display: flex; gap: 8px; align-items: baseline; margin-bottom: 6px; }
+.pre-prog { margin: 4px 0 2px; }
+.pre-bar { height: 8px; border-radius: 4px; background: rgba(127,127,127,.22); overflow: hidden; margin-bottom: 6px; }
+.pre-bar > i { display: block; height: 100%; border-radius: 4px; background: var(--accent, #3c7be0); transition: width .4s ease; }
+.pre-step { display: flex; gap: 8px; align-items: baseline; margin: 2px 0; font-size: calc(12.5px * var(--fs)); }
+.pre-step .grow { flex: 1; }
 .pre-list { list-style: none; margin: 0; padding: 0; }
 .pre-list li { display: flex; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); font-size: calc(13px * var(--fs)); }
 .pre-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; margin-top: 5px; background: var(--ok, #2fae6a); }
@@ -581,7 +586,12 @@ body.ol-none #modLayout #portList, body.ol-none #modLayout > .panel.right > * { 
 .gm-scroll { overflow-x: auto; } .gm-tbl input { width: 72px; } .gm-tbl input[readonly] { opacity: .6; } .gm-tbl th, .gm-tbl td { white-space: nowrap; }
 .gm-cct { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; } .gm-cct span { flex: none; white-space: nowrap; } .gm-cct input { flex: 1 1 120px; width: auto; min-width: 120px; }
 .sc-lut { flex-wrap: wrap; }
+.cc-list { max-height: 260px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; } .cc-list .cc-row { display: flex; flex-direction: row; gap: 8px; align-items: flex-start; padding: 8px 10px; margin: 0; cursor: pointer; } .cc-row + .cc-row { border-top: 1px solid var(--line); } .cc-row > span { min-width: 0; overflow-wrap: anywhere; } .cc-list .cc-row input { flex: none; width: auto; margin: 3px 0 0; }
+.rcv-back { margin: 6px 0 0; } .rcv-back.warn { color: var(--warn); }
+.cc-to { display: flex; align-items: center; gap: 8px; margin: 10px 0; } .cc-to select { flex: 1; min-width: 0; } .cc-parts { display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .lf-pics { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0; } .lf-pics figure { margin: 0; } .lf-pics canvas { display: block; max-width: 100%; border-radius: 6px; } .lf-pics figcaption { font-size: calc(12px * var(--fs)); color: var(--muted); margin-top: 4px; } .lf-m td { text-align: right; }
+.lf-g { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; } .lf-g input { width: 72px; } .lf-g .hint { flex: 1 1 200px; margin: 0; }
+:root table.cmp.lf-dark { margin: 8px 0; } :root table.cmp.lf-dark th, :root table.cmp.lf-dark td { padding: 2px 8px; text-align: right; font-variant-numeric: tabular-nums; } :root table.cmp.lf-dark td.lf-off { color: var(--warn); font-weight: 600; }
 .mt-tbl tr[data-cab] { cursor: pointer; user-select: none; } .mt-tbl tr.sel td { background: var(--accent-soft, rgba(80, 140, 255, .16)); }
 .mt-panel { display: flex; flex-direction: column; }
 .mt-check { padding: 10px 12px; overflow: auto; font-size: calc(13px * var(--fs)); }

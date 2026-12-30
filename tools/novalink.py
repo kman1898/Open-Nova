@@ -156,12 +156,11 @@ class TcpLink:
                     i = self.buf.find(b'\xAA\x55')
                     if i < 0: break
                     if i > 0: wirelog.stray(self.tag, self.buf[:i]); self.buf = self.buf[i:]
-                    if len(self.buf) < 20: break
-                    n = struct.unpack_from('<H', self.buf, 16)[0]
-                    if len(self.buf) < 20 + n: break
-                    r = self.buf[:20 + n]; self.buf = self.buf[20 + n:]
+                    L = wirelog.frame_len(self.buf)        # an error reply may name data it doesn't carry
+                    if L is None: break
+                    r = self.buf[:L]; self.buf = self.buf[L:]
                     wirelog.tg(self.tag, 'rx', r, stale=True)
-                    self._paid(r[3])
+                    self._paid(r[3]); self.late = True
                 if not self.owed: break
                 left = deadline - time.time()
                 if left <= 0:
@@ -208,12 +207,18 @@ class TcpLink:
             if i > 0:
                 wirelog.stray(self.tag, self.buf[:i]); self.buf = self.buf[i:]; i = 0      # an H's echo of our request, or junk
             if i >= 0 and len(self.buf) - i >= 20:
-                n = struct.unpack_from('<H', self.buf, i + 16)[0]
-                if len(self.buf) - i >= 20 + n:
-                    r = self.buf[i:i + 20 + n]; self.buf = self.buf[i + 20 + n:]
+                L = wirelog.frame_len(self.buf, i)      # an error reply may name data it doesn't carry (an H2, 2026-12-18)
+                n = (L or 0) - 20
+                if L is not None:
+                    r = self.buf[i:i + L]; self.buf = self.buf[i + L:]
                     if r[3] != serial:                                                       # stale reply
                         wirelog.tg(self.tag, 'rx', r, stale=True)
                         self._paid(r[3])
+                        # any late answer shows this processor does answer late, even after one it dropped had made
+                        # late False: wait for owed answers again (an H5, 2026-12-29: with late stuck at False the next
+                        # read reached it while it still worked on an end probe, was dropped, and a port read as empty
+                        # every other check)
+                        if self.owed is not None: self.late = True
                         continue
                     wirelog.tg(self.tag, 'rx', r)
                     if struct.unpack_from('<H', r, len(r) - 2)[0] != sum16(r[2:-2], 0x5555): self._fail('bad reply checksum')
@@ -462,9 +467,10 @@ class _Shared:
             time.sleep(self.next_try - now)
         gap = self.closed + RECONNECT_GAP - time.time()
         if gap > 0: time.sleep(gap)
-        w = usb_yielded(self.key)                         # NovaLCT has the device (tools/usbauto.py): not opened
+        w = usb_yielded(self.key) or net_yielded(self.key, close=False)   # NovaLCT has it (usbauto.py / netyield.py): not opened
         if w:
             wirelog.conn(self.key, 'refused: %s' % w)
+            h.refused = w                                 # its later frames fail at once and close() says busy: never a half-read answer
             raise LinkBusy(w)
         lock = _target_lock(self.key)                     # a probe may hold the port for a moment
         if not lock.acquire(timeout=min(h.wait, LINK_WAIT)):
@@ -492,6 +498,9 @@ class _Shared:
         if self.raw is not None and self.params != h.params:
             with self.cv: alone = self.users == 1 and self.owner in (None, h)
             if alone: self._drop('opened again with %s' % (h.params,))
+        if self.raw is not None and self.owner is None:   # a NovaStar program connected meanwhile (netyield.py): let go now,
+            w = net_yielded(self.key, close=False)        # between two frames; never in the middle of Open Nova's own Send / Save
+            if w: self._drop('yielded: %s' % w)
         if self.raw is not None and not _alive(self.raw): self._drop('closed by the processor')
         if self.raw is not None: return False
         self._connect(h); return True
@@ -506,6 +515,10 @@ class _Shared:
         if h.refused: raise LinkBusy(h.refused)
         with self.cv:
             if self.owner is None or self.owner is h: return
+            if self.owner.guest:                          # NovaLCT works through Open Nova's bridge: Open Nova's own requests wait for nothing
+                wirelog.conn(self.key, 'refused: %s' % self.owner.guest)
+                h.refused = self.owner.guest
+                raise LinkBusy(h.refused)
             t0 = time.time()
             while self.owner is not None and self.owner is not h:
                 left = t0 + (EXCL_PAUSE if h.born < self.since else min(h.wait, BUSY_WAIT)) - time.time()
@@ -555,6 +568,8 @@ class _Shared:
         self.give(h)
         with self.cv: self.users -= 1
         if LINK_IDLE <= 0: close_links(0, self.key, 'released')
+        elif VENDOR_AROUND[0] and _host_of(self.key):     # a NovaStar program runs here: a TCP processor is let go after each
+            close_links(0, self.key, 'released (%s runs: the processor stays free for it)' % VENDOR_AROUND[0])   # request (VX1000: one connection only)
 
 
 class PooledLink:
@@ -563,6 +578,7 @@ class PooledLink:
     When an exclusive operation refused the request, close() raises that LinkBusy (after letting go), so a route that
     shrugged off the failed reads still answers "busy" instead of a half-read result."""
     lock = None
+    guest = ''     # set by the USB / COM bridge while NovaLCT works through it: Open Nova's own requests are refused with this
 
     def __init__(self, sh, opener, params, timeout, wait):
         self.sh, self.tag, self.opener, self.params, self.timeout, self.wait = sh, sh.key, opener, params, timeout, wait
@@ -647,11 +663,56 @@ def usb_yielded(key):
     return w
 
 
+# The same over the network (tools/netyield.py): while a NovaStar program on this computer (NovaLCT, its MarsServerProvider,
+# Unico, CabinetTool …) holds a TCP connection to a processor, Open Nova sends that processor nothing: its idle connection
+# is closed, a request that was running stops at its next frame, new ones are refused ("busy") with the reason. User,
+# 2026-12-03: a NovaPro HD's receiving-card program update in NovaLCT failed while Open Nova's Monitor polled the same
+# processor. Open Nova's own Send / Save already running is never cut (the vendor program then waits or fails on its own).
+NET_YIELD = {}   # processor address -> {source: why} (netyield: the connection table; relay: a vendor app through the relay)
+VENDOR_AROUND = ['']   # a NovaStar program runs on this computer (netyield): its name; TCP links are then closed after each request
+
+
+def _host_of(key):
+    """'host:port' / '[v6]:port' / 'host%zone:port' -> the bare address ('' for USB / COM targets)."""
+    k = str(key)
+    if k.startswith(('serial:', 'usb:')): return ''
+    h = k.rpartition(':')[0] if ':' in k and not k.endswith(']') else k
+    return h.strip('[]').split('%')[0]
+
+
+def net_yield(host, why, source='netyield'):
+    """why = Open Nova leaves every port of this processor address alone (idle connections closed now); None = this
+    source lets it go (Open Nova uses it again once no source holds it)."""
+    host = _host_of(str(host) + ':0')
+    if why:
+        cur = NET_YIELD.setdefault(host, {})
+        new = cur.get(source) != why
+        cur[source] = why
+        for sh in list(_POOL.values()):
+            if _host_of(sh.key) == host: close_links(0, sh.key, 'yielded: %s' % why)
+        if new: wirelog.conn(host, 'yielded: %s' % why)
+    else:
+        cur = NET_YIELD.get(host)
+        if cur is None or cur.pop(source, None) is None: return
+        if not cur:
+            del NET_YIELD[host]; wirelog.conn(host, 'taken back')
+
+
+def net_yielded(key, close=True):
+    """The reason Open Nova leaves this TCP target ("host:port") alone now ('' = none)."""
+    if not NET_YIELD: return ''
+    cur = NET_YIELD.get(_host_of(key)) or {}
+    w = next(iter(cur.values()), '')
+    if w and close: close_links(0, str(key), 'yielded: %s' % w)
+    return w
+
+
 def links_status():
     """The pool for /api/hw/links: per target open or not, requests holding it, the exclusive operation, reconnects."""
     now = time.time()
     return [{'target': s.key, 'open': s.raw is not None, 'users': s.users, 'exclusive': s.op or None, 'opens': s.opens,
-             'idle': round(now - s.used, 1) if s.used else None, 'lastClose': s.why or None, 'error': s.err or None}
+             'idle': round(now - s.used, 1) if s.used else None, 'lastClose': s.why or None, 'error': s.err or None,
+             'yielded': usb_yielded(s.key) or net_yielded(s.key, close=False) or None}
             for s in list(_POOL.values())]
 
 
@@ -1533,13 +1594,14 @@ def _readn(link, dst, addr, n):
     return out
 
 
-def read_layout(link, senders):
+def read_layout(link, senders, prog=None):
     """The screen layout each sending card holds (the NSSD record NovaLCT's "Read from HW" reads, seen on the real H5
     2026-10-11; container as pack_nssd writes it): header 0x05000000, props 0x05000200, LZMA file info 0x05000400
     -> {SectionFormat: [{Addr, DestLength, DecompressProps}]} -> the LZMA screen JSON {ScreenDataInSoftSpace: [...]}.
     Read-only. Returns [{dst, screens: [...]} | {dst, empty: True} | {dst, error}]."""
-    out = []
+    out = []; prog = prog or _noprog
     for dst in range(int(senders or 1)):
+        prog('Reading the layout', dst, int(senders or 1))
         try:
             hdr = link.read(0, dst, 0, 0, 0x05000000, 32)
             if hdr[:4] != b'NSSD': out.append({'dst': dst, 'empty': True, 'note': 'no layout record (%s)' % hdr[:4].hex()}); continue
@@ -1760,6 +1822,26 @@ class ReplyTimer:
 
 
 ROTATE = {}   # live mode: where the end-of-chain probes carry on next time, per link
+# How far a long read is (GET /api/hw/progress, the app's progress bar; user, 2026-12-30: an 85 s pre-show check showed
+# nothing): per link target, what is being read, done of total. Set by detect / health / read-layout, gone when they end.
+PROGRESS, _PROGRESS_GUARD = {}, threading.Lock()
+
+
+def progress_fn(key):
+    """A callable (what, done, total) that keeps the read's progress under key; .end() forgets it."""
+    def put(what, done, total):
+        with _PROGRESS_GUARD: PROGRESS[key] = {'what': what, 'done': int(done), 'total': int(total), 't': time.time()}
+    def end():
+        with _PROGRESS_GUARD: PROGRESS.pop(key, None)
+    put.end = end
+    return put
+
+
+def progress_snapshot():
+    with _PROGRESS_GUARD: return {k: dict(v, age=round(time.time() - v['t'], 1)) for k, v in PROGRESS.items()}
+
+
+def _noprog(what, done, total): pass
 
 
 def port_unchanged(rt, link, dst, p, prev, probe_end):
@@ -1769,7 +1851,9 @@ def port_unchanged(rt, link, dst, p, prev, probe_end):
     try:
         if n:
             b = rt.read(link, dst, p, n - 1, 0x02000000, 32, timeout=rt.cap)
-            if (b[0x17] | (b[0x18] << 8), b[0x19] | (b[0x1A] << 8)) != (prev[-1]['w'], prev[-1]['h']): return False
+            wh = (b[0x17] | (b[0x18] << 8), b[0x19] | (b[0x1A] << 8))
+            if 0 in wh: return False   # not a real size (a reply of stale bytes): walk the port again
+            if wh != (prev[-1]['w'], prev[-1]['h']): return False
     except LinkError: return False
     if not probe_end: return True
     # a card that does answer past the end, even late, means the chain grew (a late reply is dropped by its serial)
@@ -1777,17 +1861,36 @@ def port_unchanged(rt, link, dst, p, prev, probe_end):
     except LinkError: return True
 
 
-def detect(link, cards, log, probe_timeout=0.5, max_cards=255, known=None, key=None, end_budget=64, pairs=None):
+def detect(link, cards, log, probe_timeout=0.5, max_cards=255, known=None, key=None, end_budget=64, pairs=None, prog=None, expect=None):
     """known (optional, live mode) = {"dst:port": [chain]} from the last detect: ports that still look the same keep it
     (port_unchanged), only changed or newly linked ports are walked again.
     pairs (optional) = the project's port backup [{ps, pp, bs, bp}]: a primary chain that stops (data break) carries on via
     its backup port at the same index (cabinet 'via': 'backup'), a dead primary port is walked via its backup, and
-    backup ports aren't listed on their own (they are the far end of the same chain)."""
+    backup ports aren't listed on their own (they are the far end of the same chain).
+    expect (optional) = {"dst:port": cabinets the project maps there}: a chain that stops short of it (a break) also looks
+    for the rest numbered from the backup end (_backup_tail), at most the missing number. Without it, never: in a whole
+    ring the backup port may reach the same cards again, and they'd be counted twice."""
     known = known or {}
-    return _detect(link, cards, log, probe_timeout, max_cards, known, key, end_budget, pairs or [])
+    return _detect(link, cards, log, probe_timeout, max_cards, known, key, end_budget, pairs or [], prog or _noprog, expect or {})
 
 
-def _detect(link, cards, log, probe_timeout, max_cards, known, key=None, end_budget=64, pairs=()):
+def _backup_tail(card_read_bk, n_have, max_cards, log, where):
+    """The cabinets past a data break that number themselves from the backup end (an H5 in fibre backup, 2026-12-30: after
+    "arrange addresses" P12's cabinets 11-14 answered on its backup port 28 as cards 0-3, cabinet 14 first): walk the
+    backup port from card 0 and hand them back in cable order (nearest the primary first), each with its index there."""
+    tail = []
+    for j in range(max_cards - n_have):
+        try: b = card_read_bk(j)
+        except LinkError: break
+        if len(b) < 0x1B: break
+        w, h = b[0x17] | (b[0x18] << 8), b[0x19] | (b[0x1A] << 8)
+        if not w or not h: break
+        tail.append((j, w, h))
+    if tail: log('%s: %d more card(s) answer on the backup port numbered from its end (cards %d-%d there)' % (where, len(tail), 0, len(tail) - 1))
+    return list(reversed(tail))
+
+
+def _detect(link, cards, log, probe_timeout, max_cards, known, key=None, end_budget=64, pairs=(), prog=_noprog, expect=None):
     """Which receiving cards answer on each port, in cable order, with their size (DETECT_LCT.md): per linked port, read
     card 0, 1, 2 … at 0x02000000 (32 B: presence + width / height at +0x17 / +0x19) until a read fails (no reply or a
     non-zero ack). The NCP cabinet type (0x06000200: 0x5A, type at +192) is read once per run of same-size cards.
@@ -1812,14 +1915,17 @@ def _detect(link, cards, log, probe_timeout, max_cards, known, key=None, end_bud
                 if not bk: raise
         if not bk: raise LinkError('no backup')
         return rt.read(link, bk[0], bk[1], i, addr, ln, timeout=timeout), 'backup'
+    total_ports, done_ports = sum(int(c['ports']) for c in cards), 0
     for c in cards:
         dst, nports = c['dst'], c['ports']
+        prog('Finding cabinets', done_ports, total_ports); done_ports += int(nports)
         try: lp = linked_ports(link, dst, nports)
         except LinkError as e: log('sending card %d: no answer (%s)' % (dst + 1, e)); out.append({'dst': dst, 'ports': {}, 'error': str(e)}); continue
         ports = {}
         walk = [p for p in lp if (dst, p) not in is_backup] + \
                [pp for (d, pp) in backup_of if d == dst and pp not in lp and pp < nports]      # dead primary: via its backup
         for p in sorted(walk):
+            prog('Finding cabinets', done_ports - int(nports) + p, total_ports)
             prev = known.get('%d:%d' % (dst, p))
             if prev is not None and (dst, p) not in backup_of and port_unchanged(rt, link, dst, p, prev, '%d:%d' % (dst, p) in probe_now):
                 ports[p] = prev; continue
@@ -1830,6 +1936,11 @@ def _detect(link, cards, log, probe_timeout, max_cards, known, key=None, end_bud
                 if len(b) < 0x1B: log('sending card %d port %d card %d: short reply (%d B), chain ends here' % (dst + 1, p + 1, i + 1, len(b))); break
                 via = 'backup' if side == 'backup' else via
                 w, h = b[0x17] | (b[0x18] << 8), b[0x19] | (b[0x1A] << 8)
+                if not w or not h:   # no card is 0 pixels: a reply of stale bytes (an H5 answered 32 B of zeros, 2026-12-29); ask once more
+                    try: b, side = card_read(dst, p, i, 0x02000000, 32, via=side)
+                    except LinkError: break
+                    w, h = b[0x17] | (b[0x18] << 8), b[0x19] | (b[0x1A] << 8)
+                    if not w or not h: log('sending card %d port %d card %d: size 0 x 0 twice, chain ends here' % (dst + 1, p + 1, i + 1)); break
                 name = ''
                 if (w, h) != last:
                     try:
@@ -1838,58 +1949,296 @@ def _detect(link, cards, log, probe_timeout, max_cards, known, key=None, end_bud
                     except LinkError: pass
                 elif chain: name = chain[-1]['name']
                 chain.append({'w': w, 'h': h, 'name': name, 'via': side}); last = (w, h)
+            bk, want = backup_of.get((dst, p)), int((expect or {}).get('%d:%d' % (dst, p)) or 0)
+            if bk and chain and via != 'backup' and len(chain) < min(want, max_cards):   # a break: the rest may number from the backup end
+                for j, w, h in _backup_tail(lambda j: rt.read(link, bk[0], bk[1], j, 0x02000000, 32, timeout=probe_timeout if j == 0 else None),
+                                            max_cards - (want - len(chain)), max_cards, log, 'sending card %d port %d' % (dst + 1, p + 1)):
+                    chain.append({'w': w, 'h': h, 'name': chain[-1]['name'] if (w, h) == (chain[-1]['w'], chain[-1]['h']) else '', 'via': 'backup', 'bi': j})
             ports[p] = chain
             log('sending card %d port %d: %d cards%s' % (dst + 1, p + 1, len(chain), (' %dx%d' % (chain[0]['w'], chain[0]['h'])) if chain else ''))
         out.append({'dst': dst, 'ports': ports, 'linked': lp})
+    prog('Finding cabinets', total_ports, total_ports)
     log('detect done in %.1f s' % (time.time() - t0))
     return out
 
 
 # ------------------------------------------------------------------ gamma (docs\COLOR_BRIGHTNESS.md §3.1-3.4)
-def gamma_lut(gamma, grey):
-    """LUT[i] = round(P * (i/255)^gamma) << S, P = 2^grey - 1, S = 16 - grey (8-bit source, low-gray grade 0): the closed form
-    matches NovaLCT's own gamma tables (0 mismatches) and the wire (gamma 1.9, 16-bit card: exact). R = G = B."""
-    P, S = (1 << grey) - 1, 16 - grey
-    one = b''.join(struct.pack('<H', int(math.floor(P * (i / 255.0) ** gamma + 0.5)) << S) for i in range(256))
-    return one * 3
+def gamma_lut(gamma, peak=65535):
+    """LUT[i] = round(peak * (i/255)^gamma), u16 LE, R = G = B (8-bit source, low-gray grade 0). peak = the top of the card's own
+    table: 65535 on the recorded H_20 cards (gamma 1.9: exact), 32768 on the user's H2 wall (0x0200005D MaxGammaValue = 0x8000;
+    NovaLCT's gamma 1.0 and 2.8 there: all 256 entries exact, 2026-12-18)."""
+    return b''.join(struct.pack('<H', int(math.floor(peak * (i / 255.0) ** gamma + 0.5))) for i in range(256)) * 3
 
 
-def set_gamma(link, targets, gamma, log, tables=None):
-    """NovaLCT's gamma change (as recorded with two H_20 cards): per port (card 0xFFFF) the LUT 0x05000000 (1536 B, 6 x 256 B) then
-    0x02000000 <- gamma x 10; then 0x060003CA <- 00 (low-gray grade 0) to every port. Only the case confirmed on the wire:
-    cards with a 16-bit grey depth (read first, 0x02000000 +0x25, from card 0 of each primary port). Per port, not all or
-    nothing (real H2 / H5, 2026-10-11: one port with nothing on it, or its primary cable out, stopped the whole change):
-    a port whose card doesn't answer is read through its backup port (target {backupOf: [dst, port]}); a port with no
-    answering card, or not 16-bit, is skipped and named. Only if no port can take it is it an error. No save.
-    tables = NovaLCT's Custom gamma instead (recorded): 1536 B as hex, R, G, B, u16 LE, each colour its own; 0x02000000 <- FE.
-    Returns (frames, written ports, skipped texts)."""
-    prim = [t for t in targets if not t.get('backupOf')]
-    def grey(dst, port):
-        return link.read(1, dst, port, 0, 0x02000000, 0x30, timeout=1.0)[0x25]
+GAMMA_AT, GAMMA_LEN = 0x05000000, 1536
+
+
+def _read_tables(link, dst, port, card=0):
+    return b''.join(link.read(1, dst, port, card, GAMMA_AT + o, CHUNK, timeout=1.0) for o in range(0, GAMMA_LEN, CHUNK))
+
+
+def table_peak(raw):
+    """(top, why not) of a card's gamma tables (R, G, B: 256 x u16 LE each). No top: empty tables, or ones that don't rise from 0
+    to their last entry (some chips keep 512 entries per colour: another layout, never written over)."""
+    t = [struct.unpack_from('<256H', raw, c * 512) for c in range(3)]
+    if not any(raw): return 0, 'the card’s gamma table is empty (send its receiving-card file first)'
+    if any(c[i] > c[i + 1] for c in t for i in range(255)) or not all(c[255] for c in t):
+        return 0, 'the card’s gamma table has a layout Open Nova doesn’t know'
+    return max(c[255] for c in t), ''
+
+
+def _tables_elsewhere(link, dst, port, card):
+    """True for cards that keep their gamma tables at 0x33000000 in another format: TBSilicon driver chips (NovaStar Infinity), function
+    table 0x02000220 byte 8 bit 4 (NovaLCT's MultimodeHighDepth, COLOR_BRIGHTNESS.md §2). No answer, or a table of only FF = not known: False."""
+    try: t = link.read(1, dst, port, card, 0x02000220, 64, timeout=1.0)
+    except LinkError: return False
+    return len(t) > 8 and bool(t[8] & 0x10) and any(b != 0xFF for b in t)
+
+
+def color_targets(targets):
+    """The colour requests' targets, one entry per (port, panel type): {dst, port, cards (the cabinets of that type on a port that
+    has several; None = the whole port, card 0xFFFF), at (the card that is read), to (where it is written: the port, then its
+    backup port), where, key, + what the request carried}. In: [{dst, port[, type, cards]}, …, {dst, port, backupOf: [dst, port]}]."""
+    out = []
+    for t in targets:
+        if t.get('backupOf'): continue
+        cards = [int(c) for c in t.get('cards') or []] or None
+        to = [(t['dst'], t['port'])] + [(b['dst'], b['port']) for b in targets if b.get('backupOf') and tuple(b['backupOf']) == (t['dst'], t['port'])]
+        out.append(dict(t, cards=cards, at=cards[0] if cards else 0, to=to, key=(t['dst'], t['port'], t.get('type') or ''),
+                        where='S%d P%d' % (t['dst'] + 1, t['port'] + 1) + (' C%d…' % (cards[0] + 1) if cards else '')))
+    return out
+
+
+def _first_answer(link, t):
+    """(dst, port, 0x02000000 .. +0x60) of the target's card, through its backup port when the primary doesn't answer; None = none did."""
+    for dst, port in t['to']:
+        try: return dst, port, link.read(1, dst, port, t['at'], 0x02000000, 0x60, timeout=1.0)
+        except LinkError: continue
+    return None
+
+
+def _write_cards(link, t, writes):
+    """[(address, bytes)] to every card of the target, on its port and its backup port. Returns the number of frames."""
+    n = 0
+    for dst, port in t['to']:
+        for card in t['cards'] or [0xFFFF]:
+            for a, b in writes: link.write(1, dst, port, card, a, b); n += 1
+    return n
+
+
+def _panel_id(blk):
+    """What says two cards are the same kind for colours: driver chip, grey depth, MaxGammaValue (0x0200000C, +0x25, +0x5D)."""
+    return '%02x-%d-%d' % (blk[0x0C], blk[0x25], struct.unpack_from('<H', blk, 0x5D)[0])
+
+
+def _gamma_top(link, t):
+    """Where the gamma tables of target t's card end, read from the card itself (never assumed: 65535, 32768 and others exist, and
+    MaxGammaValue alone doesn't say it) -> (top, why not, sure). While a custom table is on, which may end lower, the target's peak +
+    kind (from the copy made before it) say the real one; without them sure = False."""
+    got = _first_answer(link, t)
+    if got is None: return 0, 'no receiving card answered', False
+    dst, port, blk = got; g = blk[0x25]
+    if g != 16: return 0, 'cards report %d-bit (gamma is confirmed for 16-bit only)' % g if g else 'cards report no grey depth', False
+    if _tables_elsewhere(link, dst, port, t['at']): return 0, 'Infinity (TBSilicon) panels keep their gamma in another place; Open Nova can’t set it yet', False
+    try: raw = _read_tables(link, dst, port, t['at'])
+    except LinkError as e: return 0, 'its gamma table can’t be read (%s)' % e, False
+    (peak, why), custom = table_peak(raw), blk[0] in (0xFE, 0xFF)
+    known = custom and t.get('kind') == _panel_id(blk) and min(65535, int(t.get('peak') or 0))
+    return (max(peak, known) if peak and known else peak), why, bool(peak and (known or not custom))
+
+
+def gamma_tops(link, targets, log):
+    """Read-only, for the Load LUT window: per port and panel type the top a LUT would be scaled to: [{dst, port, type, peak, sure, why}]."""
+    out = []
+    for t in color_targets(targets):
+        peak, why, sure = _gamma_top(link, t)
+        out.append({'dst': t['dst'], 'port': t['port'], 'type': t.get('type') or '', 'peak': peak, 'sure': sure, 'why': why and t['where'] + ': ' + why})
+    log('gamma tops: ' + '; '.join(o['why'] or 'S%d P%d %d%s' % (o['dst'] + 1, o['port'] + 1, o['peak'], '' if o['sure'] else ' (custom table)') for o in out))
+    return out
+
+
+def set_gamma(link, targets, gamma, log, tables=None, written=None):
+    """NovaLCT's gamma change: per port (card 0xFFFF) 0x02000000 <- gamma x 10 and the tables 0x05000000 (1536 B); no save. Two
+    recordings: H_20 cards (tables up to 65535, then 0x060003CA <- 00, low-gray grade 0, to every port) and the user's H2
+    wall (2026-12-18: tables up to 32768, no 0x060003CA). So the scale is never assumed: the card's own tables are read first
+    and the new ones end at the same top (until 2026-12 every card got 65535: twice that wall's range).
+    Cards with TBSilicon chips (Infinity) keep their tables elsewhere: skipped and named, never written.
+    Per port, not all or nothing (real H2 / H5, 2026-10-11): a port whose card doesn't answer is read through its backup port;
+    a port with no answering card, not 16-bit grey, or with tables that can't be read or understood is skipped and named. Only if
+    no port can take it is it an error. A port with several panel types comes as one target per type (color_targets).
+    tables = NovaLCT's Custom gamma instead: 1536 B as hex, R, G, B, u16 LE on a 0-65535 scale (scaled here); 0x02000000 <- FE.
+    A target's peak + kind (from the copy made before a LUT) say the real top while a custom table, which may end lower, is on
+    the same kind of card. written (a list) gets the [dst, port, type] that took it.
+    Returns (frames, written targets, skipped texts)."""
+    custom = None
+    if tables:
+        custom = bytes.fromhex(tables)
+        if len(custom) != GAMMA_LEN: raise LinkError('a custom gamma is %d bytes, not %d' % (GAMMA_LEN, len(custom)))
     ok, skipped = [], []
-    for t in prim:
-        where = 'S%d P%d' % (t['dst'] + 1, t['port'] + 1)
-        backs = [b for b in targets if b.get('backupOf') and tuple(b['backupOf']) == (t['dst'], t['port'])]
-        g = None
-        for dst, port in [(t['dst'], t['port'])] + [(b['dst'], b['port']) for b in backs]:
-            try: g = grey(dst, port); break
-            except LinkError: continue
-        if g is None: skipped.append(where + ': no receiving card answered'); continue
-        if g != 16: skipped.append(where + (': cards report %d-bit (gamma is confirmed for 16-bit only)' % g if g else ': cards report no grey depth')); continue
-        ok.append(t); ok += backs
+    for t in color_targets(targets):
+        peak, why, _sure = _gamma_top(link, t)
+        if not peak: skipped.append(t['where'] + ': ' + why); continue
+        ok.append((t, peak))
     if not ok:
         raise LinkError('no port could take gamma — ' + '; '.join(skipped))
-    lut, g = (bytes.fromhex(tables), 0xFE) if tables else (gamma_lut(gamma, 16), max(10, min(40, int(round(gamma * 10)))))
-    if len(lut) != 1536: raise LinkError('a custom gamma is 1536 bytes, not %d' % len(lut))
-    n = 0
-    for t in ok:
-        for o in range(0, len(lut), CHUNK):
-            link.write(1, t['dst'], t['port'], 0xFFFF, 0x05000000 + o, lut[o:o + CHUNK]); n += 1
-        link.write(1, t['dst'], t['port'], 0xFFFF, 0x02000000, bytes([g])); n += 1
-    for t in ok:
-        link.write(1, t['dst'], t['port'], 0xFFFF, 0x060003CA, b'\x00'); n += 1
-    log('%s -> %d port(s), %d frames; skipped: %s; not saved' % ('custom gamma' if tables else 'gamma %.1f' % gamma, len(ok), n, '; '.join(skipped) or 'none'))
+    val, n = 0xFE if custom else max(10, min(40, int(round(gamma * 10)))), 0
+    for t, peak in ok:
+        lut = b''.join(struct.pack('<H', (v * peak + 32767) // 65535) for v in struct.unpack('<768H', custom)) if custom else gamma_lut(gamma, peak)
+        n += _write_cards(link, t, [(GAMMA_AT + o, lut[o:o + CHUNK]) for o in range(0, GAMMA_LEN, CHUNK)] + [(0x02000000, bytes([val]))])
+    if written is not None: written += [list(t['key']) for t, _p in ok]
+    for t, peak in ok:
+        if peak == 65535: n += _write_cards(link, t, [(0x060003CA, b'\x00')])
+    log('%s -> %d port(s), %d frames, table top %s; skipped: %s; not saved' % ('custom gamma' if custom else 'gamma %.1f' % gamma, len(ok), n,
+                                                                              '/'.join(str(p) for p in sorted({p for _t, p in ok})), '; '.join(skipped) or 'none'))
     return n, len(ok), skipped
+
+
+# ------------------------------------------------------------------ colour copies: everything Open Nova changes on the cards, and the way back
+COPY_FORMAT = 'open-nova-colors'
+COPY_PARTS = ('levels', 'gamma', 'gamut', 'latency')
+
+
+def color_copy(link, targets, log):
+    """Read-only (user, 2026-12-22: "we need to make sure we have a copy of all of the things that we adjust so that we can
+    revert"): per port and panel type what its first card holds: gamma byte, its tables and their top, brightness and R / G / B / VR,
+    the colour-space switch with its matrix and the 0x12009000 record, the low-gray grade, the low-latency switches (card
+    0x020001D5, sending card 0x02000074). A part a card doesn't answer is None and is never put back; tables whose
+    layout isn't known, and those of Infinity (TBSilicon) panels, are kept out the same way (Open Nova never writes those). Returns (groups, failed texts); the same values
+    are kept once with their places: [{at: [[dst, port, type], …], kind, gamma, …}]."""
+    groups, failed, snd = [], [], {}
+    for t in color_targets(targets):
+        got = _first_answer(link, t)
+        if got is None: failed.append(t['where'] + ': no receiving card answered'); continue
+        dst, port, blk = got
+        def rd(a, n):
+            try: return link.read(1, dst, port, t['at'], a, n, timeout=1.0).hex()
+            except LinkError: return None
+        try: raw = _read_tables(link, dst, port, t['at'])
+        except LinkError: raw = b''
+        peak = table_peak(raw)[0] if raw and not _tables_elsewhere(link, dst, port, t['at']) else 0
+        if t['dst'] not in snd:
+            try: snd[t['dst']] = link.read(0, t['dst'], 0, 0, 0x02000074, 1, timeout=1.0).hex()
+            except LinkError: snd[t['dst']] = None
+        c = {'kind': _panel_id(blk), 'gamma': blk[0], 'levels': blk[1:6].hex(), 'peak': peak or None, 'tables': raw.hex() if peak else None,
+             'low': rd(0x060003CA, 1) if peak == 65535 else None, 'gamut': rd(0x02000130, 10), 'record': rd(0x12009000, 256),
+             'llRx': rd(0x020001D5, 1), 'llSender': snd[t['dst']]}
+        g = next((x for x in groups if {k: v for k, v in x.items() if k != 'at'} == c), None)
+        if g: g['at'].append(list(t['key']))
+        else: groups.append(dict(c, at=[list(t['key'])]))
+    log('colour copy: %d port(s) / panel type(s), %d different; failed: %s' % (sum(len(g['at']) for g in groups), len(groups), '; '.join(failed) or 'none'))
+    return groups, failed
+
+
+def color_restore(link, targets, groups, log, parts=COPY_PARTS):
+    """Puts a copy back, byte for byte, no save. Each target says which group it takes (use = its number). parts = what: levels
+    (brightness as NovaLCT sends it: 0x02000001 then 0x020001E3, and R / G / B / VR), gamma (tables, gamma byte, low-gray grade), gamut
+    (sending cards 0x0200003F <- 3C, matrix, record), latency (only when it differs). The card must be the kind the copy came
+    from (same driver chip, grey depth and MaxGammaValue): otherwise the port is skipped and named. Read back and compared.
+    Returns (frames, written targets, skipped, unverified)."""
+    n, done, skipped, bad = 0, [], [], []
+    hx = lambda c, k, size: bytes.fromhex(c[k]) if c.get(k) and len(c[k]) == 2 * size else None
+    for t in color_targets(targets):
+        try: c = groups[int(t['use'])]
+        except (KeyError, IndexError, TypeError, ValueError): skipped.append(t['where'] + ': not in the copy'); continue
+        got = _first_answer(link, t)
+        if got is None: skipped.append(t['where'] + ': no receiving card answered'); continue
+        if _panel_id(got[2]) != c.get('kind'): skipped.append(t['where'] + ': a different kind of panel than the copy'); continue
+        w, chk = [], []
+        def put(a, b, check=True):
+            w.append((a, b)); check and chk.append((a, b))
+        tb, lv, gm, rec, low = hx(c, 'tables', GAMMA_LEN), hx(c, 'levels', 5), hx(c, 'gamut', 10), hx(c, 'record', 256), hx(c, 'low', 1)
+        if 'gamma' in parts and tb and table_peak(tb)[0] and not _tables_elsewhere(link, got[0], got[1], t['at']):
+            for o in range(0, GAMMA_LEN, CHUNK): put(GAMMA_AT + o, tb[o:o + CHUNK])
+            put(0x02000000, bytes([c['gamma'] & 255]))
+            if low: put(0x060003CA, low)
+        if 'levels' in parts and lv:
+            put(0x02000001, lv[:1]); put(0x020001E3, b'\xF0\xF0\xF0\x00', False)
+            for i, a in enumerate((0x02000002, 0x02000003, 0x02000004, 0x02000005)): put(a, lv[1 + i:2 + i])
+        if 'gamut' in parts and gm and rec: put(0x12009000, rec); put(0x02000130, gm)
+        dst, port, _blk = got
+        if 'latency' in parts and hx(c, 'llRx', 1):
+            try: now = link.read(1, dst, port, t['at'], 0x020001D5, 1, timeout=1.0)
+            except LinkError: now = hx(c, 'llRx', 1)
+            if now != hx(c, 'llRx', 1): put(0x020001D5, hx(c, 'llRx', 1))
+        if not w: skipped.append(t['where'] + ': nothing in the copy for it'); continue
+        done.append((t, c, dst, port, w, chk))
+    if not done: raise LinkError('nothing put back — ' + '; '.join(skipped))
+    if 'gamut' in parts: link.write(0, 255, 0, 0, 0x0200003F, b'\x3C'); n += 1
+    for t, c, dst, port, w, chk in done:
+        n += _write_cards(link, t, w)
+        try: same = all(link.read(1, dst, port, t['at'], a, len(b), timeout=1.0) == b for a, b in chk)
+        except LinkError: same = False
+        if not same: bad.append(t['where'])
+    if 'latency' in parts:
+        for dst, ll in {t['dst']: hx(c, 'llSender', 1) for t, c, _d, _p, _w, _k in done}.items():
+            try:
+                if ll and link.read(0, dst, 0, 0, 0x02000074, 1, timeout=1.0) != ll: link.write(0, dst, 0, 0, 0x02000074, ll); n += 1
+            except LinkError: bad.append('S%d low latency' % (dst + 1))
+    log('colours put back (%s): %d port(s), %d frames; skipped: %s; reads back differently: %s; not saved' % (', '.join(parts), len(done), n, '; '.join(skipped) or 'none', ', '.join(bad) or 'none'))
+    return n, len(done), skipped, bad
+
+
+def keep_copy(groups, name):
+    """The copy as a file beside the day's recordings (diagnostics/<day>/colors/): there without the project, too. '' = not written."""
+    try:
+        d = os.path.join(wirelog.DIAG_DIR, time.strftime('%Y-%m-%d'), 'colors'); os.makedirs(d, exist_ok=True)
+        safe = ''.join(ch if ch.isalnum() or ch in '-_' else '_' for ch in str(name or 'screen'))[:40]
+        p = os.path.join(d, time.strftime('%H%M%S_') + safe + '.json')
+        with open(p, 'w', encoding='utf-8', newline='\n') as f:
+            json.dump({'format': COPY_FORMAT, 'made': time.strftime('%Y-%m-%d %H:%M:%S'), 'name': str(name or ''), 'groups': groups}, f, indent=1)
+        return os.path.basename(p)
+    except OSError: return ''
+
+
+def keep_layout(copy, name):
+    """What a processor held before a Send (app-hwcopy.js), as a file beside the day's recordings (diagnostics/<day>/layouts/): local
+    only, no processor involved. '' = not written."""
+    try:
+        d = os.path.join(wirelog.DIAG_DIR, time.strftime('%Y-%m-%d'), 'layouts'); os.makedirs(d, exist_ok=True)
+        safe = ''.join(ch if ch.isalnum() or ch in '-_' else '_' for ch in str(name or 'processor'))[:40]
+        p = os.path.join(d, time.strftime('%H%M%S_') + safe + '.json')
+        with open(p, 'w', encoding='utf-8', newline='\n') as f:
+            json.dump({'format': 'open-nova-layout', 'made': time.strftime('%Y-%m-%d %H:%M:%S'), 'copy': copy}, f)
+        return os.path.basename(p)
+    except OSError: return ''
+
+
+# What read_senders reads from each sending card (read-only): the card's parameters with the per-port rectangles (ports
+# 17+ in the 0x0201xxxx bank), the per-port placement tables, the per-port counts, the free-route records.
+# Enough to compare a card byte for byte with what NovaLCT leaves on it (the H5 of 2026-12-29: Open Nova's Send read back
+# as sent, yet two ports showed shifted pixels; NovaLCT's tables are the reference).
+# Placement tables 4096 B and free-route records 16 KB per port, ports 1-32 (ports 17-32: an H fibre card's backup ends).
+SENDER_AREAS = ((0x02000000, 0x400), (0x02010000, 0x400), (0x02030000, 0x100), (0x03000000, 0x20000), (0x03100000, 0x600),
+                (0x03200000, 0x80000))
+
+
+def read_senders(link, senders, log, name=None):
+    """Read-only: every SENDER_AREAS block of each sending card (0 .. senders-1), 256 bytes a frame, as hex; a block that
+    doesn't answer is None and the read goes on. Kept as a file beside the day's recordings (diagnostics/<day>/senders/).
+    -> {cards: [{dst, areas: {addr: hex or None}}], file, ms}"""
+    t0 = time.time(); cards = []
+    for dst in range(int(senders or 1)):
+        areas, bad = {}, 0
+        for base, size in SENDER_AREAS:
+            buf = bytearray(); miss = False
+            for o in range(0, size, CHUNK):
+                try: buf += link.read(0, dst, 0, 0, base + o, min(CHUNK, size - o))
+                except LinkLost: raise
+                except LinkError:
+                    miss = True; bad += 1; break
+            areas['0x%08X' % base] = None if miss else bytes(buf).hex()
+        log('sending card %d: %d areas read%s' % (dst + 1, len(SENDER_AREAS), ', %d without an answer' % bad if bad else ''))
+        cards.append({'dst': dst, 'areas': areas})
+    ms = int((time.time() - t0) * 1000); f = ''
+    try:
+        d = os.path.join(wirelog.DIAG_DIR, time.strftime('%Y-%m-%d'), 'senders'); os.makedirs(d, exist_ok=True)
+        safe = ''.join(ch if ch.isalnum() or ch in '-_' else '_' for ch in str(name or 'processor'))[:40]
+        pth = os.path.join(d, time.strftime('%H%M%S_') + safe + '.json')
+        with open(pth, 'w', encoding='utf-8', newline='\n') as fh:
+            json.dump({'format': 'open-nova-senders', 'made': time.strftime('%Y-%m-%d %H:%M:%S'), 'cards': cards}, fh)
+        f = os.path.basename(pth)
+    except OSError: pass
+    return {'cards': cards, 'file': f, 'ms': ms}
 
 
 def color_read(link, targets, log):
@@ -1950,6 +2299,16 @@ def read_backup(link, senders):
         try: roles.append({'sender': dst, 'role': ROLE.get(link.read(0, dst, 0, 0, 0x0200009D, 1)[0], 'unknown')})
         except LinkError as e: roles.append({'sender': dst, 'role': 'no answer', 'error': str(e)})
     return {'pairs': pairs, 'note': note, 'deviceBackup': roles}
+
+
+def backup_flags(link, ports):
+    """The ports each sending card treats as a backup port now: [[card, port]] (the flag byte's 0x80). ports = how many each card
+    has. The REDU record only holds the pairs of the last Save; these flags also show a backup sent since. None = not all could be read."""
+    out = []
+    try:
+        for dst, n in enumerate(ports): out += [[dst, p] for p, s in sorted(sender_port_states(link, dst, int(n)).items()) if s['backup']]
+    except LinkError: return None
+    return out
 
 
 # ------------------------------------------------------------------ receiving-card identity (docs\RCV_FILE_GUARD.md §2.1)
@@ -2139,7 +2498,7 @@ def panels(link, chains, log, pairs=None, probe_timeout=0.5):
                         if be is not None and len(be) >= 3: s['bitErrors'] = (be[1] | (be[2] << 8)) if be[0] == 0x05 else None
                     if cap[2] & 0x04:   # two power supplies: 1 ok, 0 failed
                         v = get(0x14000420, 8)
-                        if v is not None and len(v) >= 2: s['lct.psu'] = [1 if v[k] == 1 else 0 if v[k] == 0 else None for k in range(2)]
+                        if v is not None and len(v) >= 2: s['lct.psu'] = psu_state(v)
                 hs = get(0x0A000000, 4)
                 if hs is not None and len(hs) >= 4:
                     t, h, vo = _card_status(hs); s['temp'] = t; s['voltage'] = vo; s['lct.humidity'] = h
@@ -2148,6 +2507,15 @@ def panels(link, chains, log, pairs=None, probe_timeout=0.5):
     log('panels: %d cards in %.1f s' % (len(out), ms / 1000.0))
     diff = {k: v for k, v in panelkit.differ(out).items() if k != 'lct.humidity'}   # a reading, like temp (panels.READINGS)
     return {'ok': True, 'panels': out, 'differ': diff, 'screen': {}, 'raw': raw, 'ms': ms}
+
+
+def psu_state(v):
+    """0x14000420 (1 = ok, 0 = failed, per supply) -> [s1, s2] with None for a value that is neither, or None when no
+    supply reads ok: a card that answers is powered, so "every supply failed" means the supplies aren't monitored (the
+    H5 of 2026-12-29: all 402 cabinets answered 00 00 and were all shown as both supplies failed)."""
+    if v is None or len(v) < 2: return None
+    st = [1 if v[k] == 1 else 0 if v[k] == 0 else None for k in range(2)]
+    return st if 1 in st else None
 
 
 def rcv_send(link, data, name, targets, log, cabinet=0):
@@ -2221,7 +2589,7 @@ def _card_status(b):
     return t, ((b[2] & 0x7F) if b[2] & 0x80 else None), (((b[3] & 0x7F) / 10.0) if b[3] & 0x80 else None)
 
 
-def health(link, cards, pairs, known, log, probe_timeout=0.5, extras=False):
+def health(link, cards, pairs, known, log, probe_timeout=0.5, extras=False, prog=None):
     """One health snapshot in Open Nova's neutral shape (as unicolink.health, plus the sending card per port / cabinet).
     cards = [{dst, ports}], pairs = [{ps, pp, bs, bp}] (the project's port backup, card numbers on this link),
     known = {"dst:port": chain} from detection (the cabinets to ask). Per cabinet: read the monitoring bytes via the
@@ -2233,7 +2601,9 @@ def health(link, cards, pairs, known, log, probe_timeout=0.5, extras=False):
     capability table 0x02000220 (64 B, once); then per cabinet, where supported: bit errors 0x0200014A (3 B: [0] 05 =
     counting, [1..2] u16 count), disconnects 0x020004FB (1 B), power supplies 0x14000420 (8 B: 1 ok, 0 failed; dual-supply
     cards). Read-only: the counters are never cleared here (only the user's Clear does that: ber_clear)."""
-    rt = ReplyTimer(probe_timeout); t0 = time.time()
+    rt = ReplyTimer(probe_timeout); t0 = time.time(); prog = prog or _noprog
+    total, done = sum(len(v) for v in (known or {}).values()), 0
+    prog('Reading cabinets', 0, total)
     states = {}
     for c in cards:
         try: states[c['dst']] = sender_port_states(link, c['dst'], c['ports'])
@@ -2246,23 +2616,35 @@ def health(link, cards, pairs, known, log, probe_timeout=0.5, extras=False):
         bk = backup_of.get((d, p)); bst = states.get(bk[0], {}).get(bk[1], {}) if bk else {}
         carrying = bool(bk) and bst.get('pair') == 2
         on_primary, first_backup, dark, capab = st['link'], None, 0, None
+        bmode = None   # how the backup port numbers the cabinets past a break: 'same' index, or 'end' (from its own end, n-1-i)
         for i in range(n):
-            side, b = None, None
+            prog('Reading cabinets', done, total); done += 1
+            side, b, bi = None, None, i
+            hint = known[key][i] if isinstance(known[key][i], dict) else {}
             if on_primary:
                 try: b = rt.read(link, d, p, i, 0x0A000000, 4, timeout=probe_timeout if i == 0 else None); side = 'primary'
-                except LinkError: on_primary = False
+                except LinkError:
+                    # once more before calling the rest of the chain lost: a processor may drop one read (an H5,
+                    # 2026-12-29), and one drop made a whole chain "on backup" / dark
+                    try: b = rt.read(link, d, p, i, 0x0A000000, 4, timeout=rt.cap); side = 'primary'
+                    except LinkError: on_primary = False
             if side is None and bk and bst.get('link'):
-                try: b = rt.read(link, bk[0], bk[1], i, 0x0A000000, 4, timeout=probe_timeout if first_backup is None else None); side = 'backup'
-                except LinkError: pass
+                # detection's own index there first (bi), then the mode that worked, then the other one
+                tries = ([hint['bi']] if hint.get('bi') is not None else []) + ([i, n - 1 - i] if bmode != 'end' else [n - 1 - i, i])
+                for j in dict.fromkeys(tries):
+                    try: b = rt.read(link, bk[0], bk[1], j, 0x0A000000, 4, timeout=probe_timeout if first_backup is None else None)
+                    except LinkError: continue
+                    side, bi = 'backup', j; bmode = 'same' if j == i else 'end' if j == n - 1 - i else bmode; break
             if side == 'backup' and first_backup is None: first_backup = i
             temp, hum, volt = _card_status(b) if b else (None, None, None)
-            x = _card_extras(rt, link, (d, p) if side == 'primary' else bk, i, capab) if extras and side else None
+            x = _card_extras(rt, link, (d, p) if side == 'primary' else bk, bi, capab) if extras and side else None
             if x is not None: capab = x.pop('_capab', capab)
             ts = None if temp is None else 'error' if temp >= TEMP_ERR else 'warning' if temp >= TEMP_WARN else 'ok'
             vs = None if volt is None else 'warning' if (volt < VOLT_LOW or volt > VOLT_HIGH) else 'ok'
-            cab = {'card': d, 'port': p, 'index': i, 'side': side or ('none' if not bk else 'none'), 'dark': side is None,
+            cab = {'card': d, 'port': p, 'index': i, 'side': side or 'none', 'dark': side is None,
                    'temp': temp, 'tempStatus': ts, 'voltage': volt, 'voltStatus': vs, 'humidity': hum}
             if x: cab.update(x)
+            if side == 'backup' and bi != i: cab['backupIndex'] = bi   # numbered from the backup end
             cabs.append(cab)
             if x and x.get('psu') and 0 in x['psu']:
                 events.append({'level': 'error', 'card': d, 'port': p, 'index': i, 'text': 'power supply %s failed' % ', '.join(str(k + 1) for k, v in enumerate(x['psu']) if v == 0)})
@@ -2287,8 +2669,32 @@ def health(link, cards, pairs, known, log, probe_timeout=0.5, extras=False):
         elif bk and not bst.get('link'):
             events.append({'level': 'warning', 'card': d, 'port': p, 'index': None, 'text': 'redundancy lost: backup port %d has no link' % (bk[1] + 1)})
         if dark: events.append({'level': 'error', 'card': d, 'port': p, 'index': None, 'text': '%d cabinet(s) not answering on either side' % dark})
+    prog('Reading cabinets', total, total)
     log('health done in %.1f s: %d cabinets, %d events' % (time.time() - t0, len(cabs), len(events)))
     return {'ports': ports, 'cabinets': cabs, 'device': {}, 'events': events}
+
+
+def read_cabinet(link, dst, port, index, n, backup, log, probe_timeout=1.0):
+    """One cabinet, now (the Monitor side panel's Read now; user, 2026-12-30): its monitoring bytes and, where its card has
+    them, bit errors / disconnects / power supplies, as health reads them. Via the primary port; failing that via the backup
+    port (backup = [dst, port]) at the same index, then numbered from that end (n - 1 - index, n = the chain's length).
+    Read-only. -> one cabinet in health's shape (+ 'ms'), side 'none' / dark when neither answers."""
+    t0 = time.time(); rt = ReplyTimer(probe_timeout); side, b, at, bi = None, None, (dst, port), index
+    tries = [((dst, port), index), ((dst, port), index)]
+    if backup: tries += [(tuple(backup), index)] + ([(tuple(backup), n - 1 - index)] if n and n - 1 - index != index and n - 1 - index >= 0 else [])
+    for k, (a, i) in enumerate(tries):
+        try: b = rt.read(link, a[0], a[1], i, 0x0A000000, 4, timeout=probe_timeout); side, at, bi = ('primary' if a == (dst, port) else 'backup'), a, i; break
+        except LinkError: continue
+    temp, hum, volt = _card_status(b) if b else (None, None, None)
+    cab = {'card': dst, 'port': port, 'index': index, 'side': side or 'none', 'dark': side is None, 'temp': temp, 'humidity': hum, 'voltage': volt,
+           'tempStatus': None if temp is None else 'error' if temp >= TEMP_ERR else 'warning' if temp >= TEMP_WARN else 'ok',
+           'voltStatus': None if volt is None else 'warning' if (volt < VOLT_LOW or volt > VOLT_HIGH) else 'ok'}
+    if side:
+        x = _card_extras(rt, link, at, bi, None); x.pop('_capab', None); cab.update(x)
+        if side == 'backup' and bi != index: cab['backupIndex'] = bi
+    cab['ms'] = int((time.time() - t0) * 1000)
+    log('read cabinet d%d p%d c%d: %s in %d ms' % (dst, port, index, cab['side'], cab['ms']))
+    return cab
 
 
 def ber_clear(link, targets, log):
@@ -2321,7 +2727,7 @@ def _card_extras(rt, link, at, i, capab):
             out['disconnects'] = rt.read(link, at[0], at[1], i, 0x020004FB, 1)[0]
         if capab.get('psu2'):
             v = rt.read(link, at[0], at[1], i, 0x14000420, 8)
-            out['psu'] = [1 if v[k] == 1 else 0 if v[k] == 0 else None for k in range(2)]   # two supplies; other values = unknown
+            out['psu'] = psu_state(v)   # two supplies (None: not monitored)
     except LinkError:
         pass
     return out
@@ -2539,11 +2945,34 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Disposition', 'attachment; filename="%s"' % name); self.send_header('Content-Length', str(len(data)))
         self.end_headers(); self.wfile.write(data)
 
+    def _file(self, path, ctype='application/octet-stream'):
+        """A file as a download, piece by piece (a report's .zip or a day's recording can be hundreds of MB): the size it has
+        now, also while the recorder adds to it."""
+        with open(path, 'rb') as f:        # OSError before anything is sent: the caller's 404
+            n = os.fstat(f.fileno()).st_size
+            self.send_response(200); self.send_header('Content-Type', ctype)
+            self.send_header('Content-Disposition', 'attachment; filename="%s"' % os.path.basename(path)); self.send_header('Content-Length', str(n))
+            self.end_headers()
+            try:
+                while n > 0:
+                    b = f.read(min(n, 1 << 18))
+                    if not b: break
+                    self.wfile.write(b); n -= len(b)
+            except OSError: pass           # the browser cancelled it
+            if n: self.close_connection = True
+
     def do_OPTIONS(self):
         self.send_response(204); self._cors(); self.end_headers()
 
     def do_GET(self):
-        if self.path == '/api/hw/ping': return self._json(200, {'ok': True, 'tool': 'novalink'})
+        if self.path == '/api/hw/progress':                  # how far each long read is (the app's progress bar; local, sends nothing)
+            return self._json(200, {'ok': True, 'progress': progress_snapshot()})
+        if self.path == '/api/hw/livestate':                 # what NovaLCT set / read back, seen in its traffic (tools/livestate.py)
+            import livestate
+            return self._json(200, {'ok': True, 'states': livestate.snapshot()})
+        if self.path == '/api/hw/ping':
+            fw = FIREWALL[0] or {}
+            return self._json(200, {'ok': True, 'tool': 'novalink', 'firewall': {k: fw.get(k) for k in ('state', 'line', 'fix', 'exe')} if fw else None})
         if self.path == '/api/hw/diag/plugin':               # the Wireshark plug-in (tools/build_wireshark.py)
             with open(os.path.join(HERE, 'wireshark', 'novastar.lua'), 'rb') as f: return self._bin(f.read(), 'novastar.lua')
         if self.path.startswith('/api/hw/diag/download?'):   # a recording as .nwl (JSON lines) or .pcap (Wireshark)
@@ -2552,15 +2981,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if fmt == 'pcap':
                     return self._bin(wirelog.to_pcap(wirelog.load(name)), os.path.basename(name).split('.')[0] + '.pcap')
-                path = wirelog.path_of(name)
-                with open(path, 'rb') as f: return self._bin(f.read(), os.path.basename(path))
+                return self._file(wirelog.path_of(name))
             except (KeyError, OSError) as e:
                 return self._json(404, {'ok': False, 'error': str(e)})
         if self.path.startswith('/api/hw/report/download?'):  # a problem report this helper made (tools/alpha.py)
             from urllib.parse import parse_qs, urlsplit
             try:
-                path = alpha.report_path((parse_qs(urlsplit(self.path).query).get('name') or [''])[0])
-                with open(path, 'rb') as f: return self._bin(f.read(), os.path.basename(path))
+                return self._file(alpha.report_path((parse_qs(urlsplit(self.path).query).get('name') or [''])[0]), 'application/zip')
             except (KeyError, OSError) as e:
                 return self._json(404, {'ok': False, 'error': str(e)})
         self._json(404, {'error': 'not found'})
@@ -2618,7 +3045,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {'ok': True, 'devices': ds})
             if self.path == '/api/hw/links':                 # the link pool: open connections; close = close the unused ones now
                 closed = close_links(0, body.get('target')) if body.get('close') else []
-                return self._json(200, {'ok': True, 'links': links_status(), 'closed': closed,
+                import netyield
+                return self._json(200, {'ok': True, 'links': links_status(), 'closed': closed, 'heldBy': netyield.status()['held'], 'vendorAround': VENDOR_AROUND[0] or None,
                                         'proxies': [{k: v for k, v in p.items() if k != 'sock'} for p in PROXIES.values()]})
             if self.path == '/api/hw/proxy':                 # optional proxy port (off by default): on = start, else stop
                 if body.get('on'): return self._json(200, {'ok': True, 'listen': proxy_start(body['host'], body.get('port'), int(body.get('listen') or 0))})
@@ -2635,7 +3063,12 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     if self.path == '/api/hw/hweb/login': return self._json(200, hweb.login(body.get('host'), body.get('username'), body.get('password')))
                     if self.path == '/api/hw/hweb/info': return self._json(200, hweb.info(body.get('host')))
+                    if self.path == '/api/hw/hweb/brightness': return self._json(200, hweb.brightness(body.get('host')))   # read-only
                     if self.path == '/api/hw/hweb/forget': return self._json(200, {'ok': True, 'removed': hweb.forget(body.get('host'))})
+                    if self.path == '/api/hw/hweb/pages': return self._json(200, hweb.pages(body.get('host')))   # the web page's own files (GET only)
+                    if self.path == '/api/hw/hweb/coverage':   # which of the web page's functions the recordings hold (files only)
+                        import hwebmap
+                        return self._json(200, hwebmap.coverage(hwebmap.recordings(wirelog.DIAG_DIR)))
                 except hweb.HWebError as e: return self._json(200, {'ok': False, 'error': str(e)})
                 return self._json(404, {'ok': False, 'error': 'not found'})
             if self.path == '/api/hw/info':                  # the cascaded sending cards behind one link, with ModelIDs
@@ -2648,16 +3081,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, r)
             if self.path == '/api/hw/detect':
                 log('# detect %s:%s' % (body['host'], body['port']))
-                link = open_link(body['host'], body.get('port'))
+                link = open_link(body['host'], body.get('port')); pg = progress_fn('%s:%s' % (body['host'], body.get('port')))
                 try: r = detect(link, body['cards'], log, float(body.get('probeTimeout', 0.5)), known=body.get('known'),
-                                key='%s:%s' % (body['host'], body['port']), pairs=body.get('pairs'))
-                finally: link.close()
+                                key='%s:%s' % (body['host'], body['port']), pairs=body.get('pairs'), prog=pg, expect=body.get('expect'))
+                finally: link.close(); pg.end()
                 return self._json(200, {'ok': True, 'cards': r, 'log': path, 'tail': lines[-12:]})
             if self.path == '/api/hw/health':
-                link = open_link(body['host'], body.get('port'))
-                try: r = health(link, body['cards'], body.get('pairs'), body.get('known'), log, float(body.get('probeTimeout', 0.5)), bool(body.get('extras')))
-                finally: link.close()
+                link = open_link(body['host'], body.get('port')); pg = progress_fn('%s:%s' % (body['host'], body.get('port')))
+                try: r = health(link, body['cards'], body.get('pairs'), body.get('known'), log, float(body.get('probeTimeout', 0.5)), bool(body.get('extras')), prog=pg)
+                finally: link.close(); pg.end()
                 return self._json(200, {'ok': True, 'health': r})
+            if self.path == '/api/hw/read-cabinet':          # one cabinet now (Monitor side panel), read-only
+                link = open_link(body['host'], body.get('port'))
+                try: r = read_cabinet(link, int(body['dst']), int(body['cport']), int(body['index']), int(body.get('n') or 0), body.get('backup'), log)
+                finally: link.close()
+                return self._json(200, {'ok': True, 'cabinet': r})
             if self.path == '/api/hw/ber-clear':             # the user's Clear: bit-error counters to 0 (0x01000076 <- 05), no save
                 log('# clear errors %s:%s, %s' % (body['host'], body.get('port'), '%d card(s)' % len(body['targets']) if body.get('targets') else 'all cards'))
                 link = open_link(body['host'], body.get('port'), exclusive='clearing the error counters')
@@ -2666,27 +3104,60 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {'ok': n > 0 or not bad, 'written': n, 'failed': bad, 'error': None if n or not bad else 'no card answered', 'tail': lines[-12:]})
             if self.path == '/api/hw/gamma':                 # gamma to receiving cards (16-bit cards only), no save
                 link = open_link(body['host'], body.get('port'), exclusive='a gamma change')
-                try: n, ports, skipped = set_gamma(link, body['targets'], float(body.get('gamma') or 0), log, body.get('tables'))
+                written = []
+                try: n, ports, skipped = set_gamma(link, body['targets'], float(body.get('gamma') or 0), log, body.get('tables'), written)
                 finally: link.close()
-                return self._json(200, {'ok': True, 'frames': n, 'ports': ports, 'skipped': skipped, 'tail': lines[-6:]})
+                return self._json(200, {'ok': True, 'frames': n, 'ports': ports, 'written': written, 'skipped': skipped, 'tail': lines[-6:]})
+            if self.path == '/api/hw/gamma-top':             # where the cards' gamma tables end (read-only, for the Load LUT window)
+                link = open_link(body['host'], body.get('port'))
+                try: r = gamma_tops(link, body['targets'], log)
+                finally: link.close()
+                return self._json(200, {'ok': True, 'tops': r})
+            if self.path == '/api/hw/color-copy':            # everything Open Nova changes on the cards' colours, kept before it does (read-only)
+                link = open_link(body['host'], body.get('port'))
+                try: groups, failed = color_copy(link, body['targets'], log)
+                finally: link.close()
+                return self._json(200, {'ok': bool(groups), 'groups': groups, 'failed': failed, 'file': keep_copy(groups, body.get('name')) if groups else '',
+                                        'error': None if groups else '; '.join(failed) or 'nothing to copy'})
+            if self.path == '/api/hw/keep-layout':          # the page's copy of what a processor held, as a file (local)
+                if not isinstance(body.get('copy'), dict): return self._json(400, {'ok': False, 'error': 'no copy'})
+                f = keep_layout(body['copy'], body.get('name')); return self._json(200, {'ok': bool(f), 'file': f})
+            if self.path == '/api/hw/color-restore':         # a copy back onto the cards, byte for byte, no save
+                parts = [p for p in body.get('parts') or COPY_PARTS if p in COPY_PARTS]
+                link = open_link(body['host'], body.get('port'), exclusive='putting saved colours back')
+                try: n, ports, skipped, bad = color_restore(link, body['targets'], body['groups'], log, parts)
+                finally: link.close()
+                return self._json(200, {'ok': True, 'frames': n, 'ports': ports, 'skipped': skipped, 'unverified': bad, 'tail': lines[-6:]})
             if self.path == '/api/hw/color-read':            # what the cards hold now (brightness, gamma, R/G/B, colour space), read-only
                 link = open_link(body['host'], body.get('port'))
                 try: r = color_read(link, body['targets'], log)
                 finally: link.close()
                 return self._json(200, {'ok': True, 'ports': r})
             if self.path == '/api/hw/read-layout':          # the screen layout each sending card holds (read-only)
-                link = open_link(body['host'], body.get('port'))
-                try: r = read_layout(link, body.get('senders') or 1)
-                finally: link.close()
+                link = open_link(body['host'], body.get('port')); pg = progress_fn('%s:%s' % (body['host'], body.get('port')))
+                try: r = read_layout(link, body.get('senders') or 1, prog=pg)
+                finally: link.close(); pg.end()
                 return self._json(200, {'ok': True, 'cards': r})
+            if self.path == '/api/hw/read-senders':          # every sending card's parameters and tables, as hex (read-only)
+                log('# read sending cards %s:%s' % (body['host'], body.get('port')))
+                link = open_link(body['host'], body.get('port'))
+                try: r = read_senders(link, body.get('senders') or 1, log, body.get('name'))
+                finally: link.close()
+                return self._json(200, dict(r, ok=True))
             if self.path == '/api/hw/read-backup':           # port pairs (REDU) + device-backup roles, read-only
                 link = open_link(body['host'], body.get('port'))
-                try: r = read_backup(link, body.get('senders') or 1)
+                try:
+                    r = read_backup(link, body.get('senders') or 1)
+                    if body.get('ports'): r['flagged'] = backup_flags(link, body['ports'])
                 finally: link.close()
                 return self._json(200, dict(r, ok=True))
             if self.path == '/api/hw/nprj':                  # read a VMP project file (tools/vmpproject.py), no device involved
                 import base64, vmpproject
-                return self._json(200, dict(vmpproject.parse(base64.b64decode(body['data'])), ok=True))
+                try: r = vmpproject.parse(base64.b64decode(body.get('data') or ''))
+                except Exception as e:  # noqa: BLE001 - the user's file, not a fault of ours: any way it can be broken
+                    log('# not read as a VMP project: %s: %s' % (type(e).__name__, e))
+                    return self._json(200, {'ok': False, 'error': 'this isn’t a VMP project file, or it is damaged (%s)' % e})
+                return self._json(200, dict(r, ok=True))
             if self.path == '/api/hw/support':               # support bundle: the helper's newest logs, this run's recordings, versions (read-only)
                 import platform, glob as _g
                 d = alpha.LOG_DIR
@@ -2746,6 +3217,8 @@ class Handler(BaseHTTPRequestHandler):
                     if self.path == '/api/rcv/lib/remove':
                         log('# library remove %s' % body.get('id'))
                         return self._json(200, {'ok': rcvlib.remove(body['id'])})
+                    if self.path == '/api/rcv/lib/current':   # which library file the cards run now (the way back)
+                        return self._json(200, {'ok': True, 'current': rcvlib.current(body.get('cards') or [])})
                     if self.path == '/api/rcv/lib/match':
                         return self._json(200, {'ok': True, 'match': rcvlib.match(body.get('cards') or [], body.get('family') or 'lct')})
                     return self._json(404, {'ok': False, 'error': 'not found'})
@@ -2906,6 +3379,81 @@ def net_changes(ev):
             if e['gone'] and sh.raw is not None and getattr(sh.raw, 'local', None) in e['gone']: close_links(0, sh.key, 'interface %s' % e['text'])
 
 
+# The firewall (sysdiag.fw_check): Windows' "allow Python?" question closed or cancelled leaves BLOCK rules for this
+# python.exe and the search hears no replies (user, 2026-12-18: "this type of thing should be monitored in the logs").
+# Checked at start, again while the question may still be open, then every FW_EVERY s and when a search wants it; every
+# change goes to the console log and the recording; the app's ping carries it, a search that found nothing says it.
+FIREWALL = [None, None]   # the last check, the (state, line) last logged
+FW_LOCK = threading.Lock()
+FW_ASK = threading.Event()   # a search wants a newer answer: fw_watch looks again now
+FW_AT = (8, 45, 120)
+FW_EVERY = 300
+
+
+def fw_now(max_age=30.0):
+    """The firewall check, at most max_age s old (0 = now); a change is logged. Never raises."""
+    with FW_LOCK:
+        r = FIREWALL[0]
+        if r is not None and time.time() - r.get('at', 0) < max_age: return r
+        try:
+            import sysdiag
+            r = dict(sysdiag.fw_check(), at=time.time())
+        except Exception as e:  # noqa: BLE001
+            r = {'state': 'unknown', 'line': 'The firewall couldn\'t be checked: %s: %s' % (type(e).__name__, e), 'fix': '', 'at': time.time()}
+        FIREWALL[0] = r
+        key = (r.get('state'), r.get('line'))
+        if key != FIREWALL[1]:
+            FIREWALL[1] = key
+            text = 'Firewall: %s · %s%s%s' % (r.get('state'), r.get('line'), ('. ' + r['fix']) if r.get('fix') else '',
+                                              ' · organization settings: ' + '; '.join('%s %s' % (k, ', '.join('%s=%s' % kv for kv in sorted(v.items())))
+                                                                                       for k, v in sorted(r['managed'].items())) if r.get('managed') else '')
+            if r.get('facts'):
+                try:
+                    import sysdiag
+                    text += ' · facts: ' + sysdiag.facts_text(r['facts'])
+                except Exception: pass  # noqa: BLE001,S110 - the line is logged anyway
+            wirelog.mark(text, source='system')   # first: the recording has it whatever becomes of the window
+            say(text)
+        return r
+
+
+def say(text):
+    """A line in the start window. Never raises: the window may be gone, or its code page may not have a character."""
+    try: print(text); sys.stdout.flush()
+    except (OSError, ValueError, AttributeError): pass
+
+
+def fw_problems():
+    """netif.search_report's extra problems: the firewall, when it keeps the replies out. The watcher's last answer: a check
+    starts PowerShell (over a second), and the app's background search comes by every few seconds. A block older than 30 s
+    is looked at again by the watcher, so the next search knows when it was fixed."""
+    import netif
+    r = FIREWALL[0] or fw_now(30)
+    if r.get('state') != 'ok' and time.time() - r.get('at', 0) > 30: FW_ASK.set()
+    if r.get('state') not in ('blocked', 'notAllowed'): return []
+    return [netif.problem('firewall', '%s. %s' % (r['line'], r.get('fix') or ''))]
+
+
+def fw_watch(at=FW_AT, every=FW_EVERY):
+    """A thread of the serving helper: the firewall at start (+ the files marked as downloaded), then now and then."""
+    try:
+        import sysdiag
+        dm = sysdiag.downloaded_marks()
+        if dm:
+            text = 'Open Nova\'s files are marked as downloaded from the internet (%s): %s' % (
+                '; '.join('%s %s' % (os.path.basename(x['file']), x['mark']) for x in dm),
+                'Windows may say "Windows protected your PC" (More info ▸ Run anyway)' if sys.platform == 'win32' else 'macOS may ask before opening them')
+            wirelog.mark(text, source='system'); say(text)
+    except Exception as e:  # noqa: BLE001
+        wirelog.record('err', link='helper', error='downloaded marks: %s: %s' % (type(e).__name__, e))
+    waits = list(at)
+    while True:
+        FW_ASK.wait(waits.pop(0) if waits else every); FW_ASK.clear()
+        try: fw_now(0)
+        except Exception as e:  # noqa: BLE001 - the watcher never stops
+            wirelog.record('err', link='helper', error='firewall watch: %s: %s' % (type(e).__name__, e))
+
+
 def net_watch(every=None):
     """A thread of the serving helper: the interfaces every netif.POLL s. One that appears (a USB Ethernet adapter, Wi-Fi
     joining, a VPN) is searched on by the next search without a restart; one that goes away is dropped from it."""
@@ -2935,6 +3483,8 @@ def main(argv):
     cmd = argv[0]; args = dict(zip(argv[1::2], argv[2::2])) if cmd == 'serve' else dict(zip(argv[2::2], argv[3::2]))
     if cmd == 'serve':
         port = int(args.get('--port', 8790))
+        import netif
+        netif.watch_parent()                       # started by opennova.py: ends with it, however it went
         for x in (args.get('--app-port', '') + ',' + os.environ.get('OPENNOVA_APP_PORTS', '')).split(','):   # the app server's port(s)
             if x.strip().isdigit() and int(x) not in APP_PORTS: APP_PORTS.append(int(x))
         origin_ok('')                              # the allowed origins, from this computer's addresses now
@@ -2945,17 +3495,24 @@ def main(argv):
         alpha.prune_daily()
         print('novalink helper on http://%s:%d — %s%s' % (host, port, alpha.version_line(), ' · read-only until unlocked' if alpha.read_only() else '')); sys.stdout.flush()
         threading.Thread(target=net_watch, daemon=True).start()   # interfaces that come and go (USB Ethernet, Wi-Fi, VPN)
+        if fw_problems not in netif.SEARCH_EXTRA: netif.SEARCH_EXTRA.append(fw_problems)   # "No processors found": the firewall's part
+        threading.Thread(target=fw_watch, daemon=True).start()    # the firewall: logged at start and on every change
         import usbauto                             # NovaStar USB controllers: Open Nova and NovaLCT both, recorded (Windows)
         threading.Thread(target=usbauto.run, daemon=True).start()
         import netcap                              # NovaLCT / VMP / Unico on the network: recorded, passively (pktmon / tcpdump)
         threading.Thread(target=netcap.run, daemon=True).start()
+        import netyield                            # a NovaStar program connected to a processor: Open Nova stays off it
+        threading.Thread(target=netyield.run, daemon=True).start()
+        ThreadingHTTPServer.request_queue_size = 256   # the default 5 refuses connections when several browsers poll at once
         try: srv = ThreadingHTTPServer((host, port), Handler)
         except OSError as e:   # one line, no traceback (opennova.py picks a free port first: this is a race or a start by hand)
             taken = e.errno in (errno.EADDRINUSE, errno.EACCES) or getattr(e, 'winerror', None) in (10048, 10013)
             print("The hardware helper can't use port %d: %s. Start it with --port <another port>." % (port, 'another program is using it' if taken else e))
             return 1
         if os.environ.get('OPENNOVA_STARTUP_TRACE'): import faulthandler; faulthandler.cancel_dump_traceback_later()   # it started
-        srv.serve_forever(); return 0
+        try: srv.serve_forever()
+        except KeyboardInterrupt: pass
+        return 0
     if cmd == 'serial':                                  # serial [--probe 1]: USB / serial ports, which answer (read-only)
         a = dict(zip(argv[1::2], argv[2::2]))
         for p in (probe_serial_all(None, float(a['--probe'])) if '--probe' in a else serial_ports()):

@@ -140,7 +140,7 @@ function gmResult() {
   var b = gmBuild(gm.e), box = $('gmOut'), locked = scrLocked();
   Array.prototype.forEach.call(document.querySelectorAll('#gmBody [data-gmy]'), function (td) { td.textContent = b.target ? b.target[+td.dataset.gmy][2].toFixed(1) : '—'; });
   box.innerHTML = (b.error ? '<p class="rd-msg err">' + esc(b.error) + '</p>' : '') + (b.M ? '<p class="hint">Gamut matrix (what each colour takes from the LEDs):</p><table class="cmp lf-m">' + b.M.map(function (r) { return '<tr>' + r.map(function (v) { return '<td>' + (v * 100).toFixed(1) + ' %</td>'; }).join('') + '</tr>'; }).join('') + '</table>' : '') +
-    '<p class="hint">Live, not saved until Save.' + (locked ? ' Unlock sending to send it (Settings ▸ Alpha ▸ Allow sending).' : '') + '</p>';
+    '<p class="hint">Live, not saved until Save (or until NovaLCT closes: it saves by itself).' + (locked ? ' Unlock sending to send it (Settings ▸ Alpha ▸ Allow sending).' : '') + '</p>';
   $('gmGo').disabled = !!b.error || locked;
   $('gmDel').hidden = !gm.e.id;
 }
@@ -148,7 +148,9 @@ function gmResult() {
 function gmRead(quiet) {
   var e0 = scrDevices(gm.lc).filter(function (e) { return e.d.hw && DRV.of(e.d).readColor; })[0];
   if (!e0) return quiet ? null : toast('Link this screen’s processor first (Processors ▸ Hardware)');
+  var g0 = gm;
   return DRV.of(e0.d).readColor(e0.d, e0.ports).then(function (r) {
+    if (gm !== g0 || (quiet && gm.touched)) return;   // closed / opened again meanwhile, or already being edited
     var c = r && r.ok ? gmParse(r.record) : null;
     if (!c) return quiet ? null : toast('No gamut stored on the cards: NovaLCT’s default colours stay');
     var e = gm.e; e.orig = c.orig;
@@ -193,6 +195,7 @@ function bindGamut() {
   });
   $('gmBody').addEventListener('input', function (ev) {
     var k = ev.target.dataset.gm, e = gm.e, v = +ev.target.value; if (!k) return;
+    gm.touched = true;
     if (k === 'name') { e.name = ev.target.value; return; }
     if (k === 'cct') {
       var w = gmCct(v); $('gmK').textContent = v + ' K' + (w ? '' : ' (no white below 4000 K, as in NovaLCT)');

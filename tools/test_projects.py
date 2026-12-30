@@ -1,7 +1,8 @@
 """Tests for the project list of app/serve.py and app/serve.ps1 (the same behaviour in both): migration of an old single
 project.json, save / new / open / remove / removed list / restore, the live-update events, the 410 / 409 / 403 answers, the index rebuilt from
 the project files, and the monitor errors kept beside each project (/api/errors: merge, Clear, cap, events, remove / restore,
-restart), and the online / offline workspaces (mode per project, migration, New / save / Remove / Restore). Each server is started on a free port with its own temporary data folder (never app/data).
+restart), and the online / offline workspaces (mode per project, migration, New / save / Remove / Restore). serve.py alone: broken
+saves, files that are never served, downloads through the helper. Each server is started on a free port with its own temporary data folder (never app/data).
     python -I tools/test_projects.py [--py-only]      (exit code 0 = all passed; serve.ps1 only where PowerShell runs)
 """
 import json
@@ -312,6 +313,167 @@ def workspaces(kind, tmp):
         s.stop()
 
 
+def raw(port, data, timeout=10):
+    """Bytes as they are to the server, then this end is closed for writing (a browser that went away mid-save) -> the answer."""
+    with socket.create_connection(('127.0.0.1', port), timeout=timeout) as c:
+        c.sendall(data); c.shutdown(socket.SHUT_WR); out = b''
+        try:
+            while True:
+                b = c.recv(65536)
+                if not b: break
+                out += b
+        except OSError: pass
+    return out
+
+
+def safe_saves():
+    """serve.py: a save that arrives cut off, empty or as something else never replaces the project, raises its revision or
+    reaches the other browsers; nor does a crash while the file is written."""
+    print('--- serve.py: broken saves')
+    tmp = tempfile.mkdtemp(prefix='on_safe_'); s = None
+    try:
+        s = Srv('py', tmp); good = proj('Good show', 7)
+        st, h, b = s.req('PUT', 'api/project', good, {'X-Client': 'c1', 'X-Project-Name': 'Good%20show'}); pid = h['X-Project']
+        f = os.path.join(tmp, 'projects', pid + '.json')
+        same = lambda: open(f, 'rb').read() == good and s.req('GET', 'api/project')[1].get('X-Rev') == '1'
+        ev = Events(s); n0 = len(ev.got); big = proj('Next', 1) + b' ' * 5000
+        a = raw(s.port, b'PUT /api/project HTTP/1.1\r\nHost: x\r\nX-Client: c2\r\nX-Project: ' + pid.encode() + b'\r\nContent-Length: %d\r\n\r\n' % len(big) + big[:1000])
+        ok(a.startswith(b'HTTP/1.1 400') and same(), 'cut-off save (1000 of %d bytes): 400, the project and its revision as they were' % len(big))
+        for what, body in (('an empty', b''), ('a half', good[:-5]), ('a list as', b'[1,2]'), ('a text as', b'"x"')):
+            st, h, b = s.req('PUT', 'api/project', body, {'X-Client': 'c2', 'X-Project': pid})
+            ok(st == 400 and 'X-Rev' not in h and same(), '%s save: 400, nothing changed (%s)' % (what, st))
+        n1 = len(s.listing()['projects'])
+        ok(s.req('POST', 'api/projects/new?name=x', b'{"cut": ')[0] == 400 and len(s.listing()['projects']) == n1, 'New with half a project: 400, none made')
+        a = raw(s.port, b'POST /api/errors HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\n\r\n{}')
+        ok(a.startswith(b'HTTP/1.1 400'), 'a cut-off errors change: 400')
+        # a slow New must not hold up the other browsers (its body is read before the project list is locked)
+        with socket.create_connection(('127.0.0.1', s.port), timeout=10) as c:
+            c.sendall(b'POST /api/projects/new?name=slow HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\n\r\n{'); time.sleep(0.3); t0 = time.time()
+            ok(s.req('GET', 'api/projects', timeout=5)[0] == 200 and time.time() - t0 < 4, 'a New still arriving: the others are answered meanwhile')
+        time.sleep(0.5)
+        ok(not [m for m in ev.got[n0:] if 'rev' in m], 'no other browser was told of any of them (%r)' % ev.got[n0:])
+        st, h, b = s.req('PUT', 'api/project', b'\xef\xbb\xbf' + proj('Next'), {'X-Client': 'c2', 'X-Project': pid})
+        ok(st == 200 and h['X-Rev'] == '2', 'the next good save works (rev 2)')
+    finally:
+        if s: s.stop()
+        shutil.rmtree(tmp, ignore_errors=True)
+    # the write itself: ended half-way, the old file is whole
+    tmp = tempfile.mkdtemp(prefix='on_crash_'); f = os.path.join(tmp, 'p.json')
+    code = ("import os, sys; sys.path.insert(0, sys.argv[1]); import serve\n"
+            "with open(sys.argv[2], 'wb') as f: f.write(b'{\"old\": 1}')\n"
+            "serve.os.fsync = lambda fd: os._exit(9)\n"          # the new bytes are written, nothing is replaced yet
+            "serve.Server.write_file(None, sys.argv[2], b'{\"new\": 2}')\n")
+    try:
+        r = subprocess.run([sys.executable, '-I', '-B', '-c', code, APP, f], timeout=60)
+        ok(r.returncode == 9 and open(f, 'rb').read() == b'{"old": 1}', 'a crash while the project is written: the last good one is still there (exit %s)' % r.returncode)
+    finally: shutil.rmtree(tmp, ignore_errors=True)
+
+
+def not_served():
+    """serve.py: what a browser on the network never gets from the static files: the data folder, and the reports' upload
+    link / the unlock hashes in version.json. A copy of the app with its own version.json and the usual data folder in it."""
+    print('--- serve.py: files that are not served')
+    tmp = tempfile.mkdtemp(prefix='on_static_'); app = os.path.join(tmp, 'app'); os.makedirs(os.path.join(app, 'out'))
+    shutil.copy(os.path.join(APP, 'serve.py'), app)
+    ver = {'name': 'Open Nova', 'version': '9.9.9-alpha.0', 'build': 'b', 'channel': 'alpha', 'reportContact': 'reports@example.invalid',
+           'reportUpload': 'https://cloud.example.invalid/s/Upl0adT0ken', 'unlock': {'salt': 'aa11', 'sha256': 'bb22', 'tokenSha256': 'cc33'}}
+    for n, t in (('version.json', json.dumps(ver)), ('index.html', '<title>Open Nova</title>'), ('out/pic.txt', 'made by a test')):
+        with open(os.path.join(app, *n.split('/')), 'w', encoding='utf-8') as f: f.write(t)
+    port = free_port(); p = None; s = Srv.__new__(Srv); s.base = 'http://127.0.0.1:%d/' % port
+    try:   # without --data-dir: its data folder is app/data, as in every tester's copy
+        p = subprocess.Popen([sys.executable, '-I', '-B', os.path.join(app, 'serve.py'), str(port), '--local-only', '--helper-port', '1'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(150):
+            try: s.req('GET', 'index.html', timeout=2); break
+            except (urllib.error.URLError, OSError): time.sleep(0.1)
+        s.req('PUT', 'api/project', proj('Private show'), {'X-Client': 'c'})
+        os.makedirs(os.path.join(app, 'data-home'), exist_ok=True)
+        with open(os.path.join(app, 'data-home', 'x.json'), 'w') as f: f.write('{}')
+        there = os.path.isfile(os.path.join(app, 'data', 'projects', 'index.json')) and os.path.isfile(os.path.join(app, 'data', 'logs', 'open_nova.log'))
+        got = {u: s.req('GET', u)[0] for u in ('data/projects/index.json', 'data/logs/open_nova.log', 'data-home/x.json', 'js/../data/logs/open_nova.log', 'DATA/logs/open_nova.log',
+                                               'data%2Flogs%2Fopen_nova.log')}
+        ok(there and set(got.values()) == {404}, 'the data folder (projects, logs) is not served as files: 404 (%s)' % got)
+        ok(s.req('GET', 'api/project')[0] == 200 and s.req('GET', 'out/pic.txt')[0] == 200, 'the project through its own route, and other files, as before')
+        for u in ('version.json', 'js/../version.json', 'Version.JSON'):
+            st, h, b = s.req('GET', u)
+            if st == 404: continue            # letter case matters on this computer
+            v = json.loads(b)
+            ok(st == 200 and b'Upl0adT0ken' not in b and 'reportUpload' not in v and 'unlock' not in v and v['version'] == ver['version'] and v['build'] == 'b'
+               and v['channel'] == 'alpha' and v['reportContact'] == ver['reportContact'] and int(h['Content-Length']) == len(b),
+               '/%s: version, build, channel and contact, never the upload link or the unlock hashes' % u)
+        with open(os.path.join(app, 'version.json'), encoding='utf-8') as f: ok(json.load(f) == ver, 'the file itself is left as it is (Send report reads the link there)')
+    finally:
+        if p: p.kill(); p.wait()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def downloads():
+    """serve.py passes a report's .zip from the helper on piece by piece, with its name; a helper that stops half-way ends
+    the download early (the browser sees it failed), and the server goes on."""
+    print('--- serve.py: downloads through the helper')
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    size, sent, go = 24 * 1024 * 1024, [0], threading.Event(); piece = bytes(range(256)) * 256
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+
+        def do_GET(self):
+            self.send_response(200); self.send_header('Content-Type', 'application/zip'); self.send_header('Content-Disposition', 'attachment; filename="OpenNova-report-t.zip"')
+            self.send_header('Content-Length', str(size)); self.end_headers()
+            while sent[0] < size:
+                if sent[0] == len(piece) * 16: go.wait(10)          # the rest only after the browser has the beginning
+                if 'cut' in self.path and sent[0] > size // 2: self.connection.close(); return
+                try: self.wfile.write(piece); sent[0] += len(piece)
+                except OSError: return
+    hp = ThreadingHTTPServer(('127.0.0.1', 0), H); threading.Thread(target=hp.serve_forever, daemon=True).start()
+    tmp = tempfile.mkdtemp(prefix='on_down_'); port = free_port(); p = None
+    try:
+        p = subprocess.Popen([sys.executable, '-I', os.path.join(APP, 'serve.py'), str(port), '--local-only', '--data-dir', tmp, '--helper-port', str(hp.server_address[1])],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        url = 'http://127.0.0.1:%d/' % port
+        for _ in range(150):
+            try: urllib.request.urlopen(url + 'api/projects', timeout=2).read(); break
+            except (urllib.error.URLError, OSError): time.sleep(0.1)
+        with urllib.request.urlopen(url + 'api/hw/report/download?name=OpenNova-report-t.zip', timeout=30) as r:
+            first = r.read(65536); early = not go.is_set(); go.set(); n = len(first) + sum(len(b) for b in iter(lambda: r.read(1 << 20), b''))
+            ok(early and first == piece and n == size and r.headers.get('Content-Type') == 'application/zip' and 'OpenNova-report-t.zip' in (r.headers.get('Content-Disposition') or ''),
+               'a %d MB report: its beginning arrives before the helper has sent the rest, whole, with its name and type' % (size >> 20))
+        sent[0] = 0; got = 0
+        try:
+            with urllib.request.urlopen(url + 'api/hw/report/download?name=cut', timeout=30) as r:
+                while True:
+                    b = r.read(1 << 20)
+                    if not b: break
+                    got += len(b)
+        except Exception: pass  # noqa: BLE001 - IncompleteRead / reset: a failed download
+        ok(got < size and urllib.request.urlopen(url + 'api/projects', timeout=5).status == 200, 'the helper stops half-way: the download ends short, the server goes on')
+    finally:
+        if p: p.kill(); p.wait()
+        hp.shutdown(); hp.server_close(); shutil.rmtree(tmp, ignore_errors=True)
+
+
+def many_at_once():
+    """serve.py: a few devices opening the app at the same moment ask for hundreds of files: none may be refused."""
+    print('--- serve.py: many connections at once')
+    tmp = tempfile.mkdtemp(prefix='on_burst_'); port = free_port()
+    p = subprocess.Popen([sys.executable, '-B', os.path.join(APP, 'serve.py'), str(port), '--local-only', '--data-dir', tmp, '--helper-port', '1'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(150):
+            try: socket.create_connection(('127.0.0.1', port), 2).close(); break
+            except OSError: time.sleep(0.1)
+        go, got = threading.Barrier(150), []
+        def one():
+            try:
+                go.wait(20)
+                with urllib.request.urlopen('http://127.0.0.1:%d/js/app-core.js' % port, timeout=20) as r: got.append(r.status if r.read() else 0)
+            except Exception as e: got.append(type(e).__name__)  # noqa: BLE001
+        ts = [threading.Thread(target=one) for _ in range(150)]
+        for t in ts: t.start()
+        for t in ts: t.join(60)
+        ok(got == [200] * 150, '150 requests in the same moment: all answered (%d ok)' % got.count(200))
+    finally:
+        p.terminate(); p.wait(10); shutil.rmtree(tmp, ignore_errors=True)
+
+
 def helper_down():
     """serve.py with no helper (port 1): Help > Report a problem still makes a .zip (tools/alpha.py run by the server), the
     alpha state answers, the download works; everything goes into temporary folders (never Downloads / diagnostics)."""
@@ -353,6 +515,10 @@ def helper_down():
 
 def main(argv):
     run('py')
+    safe_saves()
+    not_served()
+    downloads()
+    many_at_once()
     helper_down()
     if '--py-only' not in argv and shutil.which('powershell.exe'): run('ps1')
     print('%d failed' % len(fails) if fails else 'all passed')
