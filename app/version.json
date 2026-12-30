@@ -1,6 +1,6 @@
 {
  "name": "Open Nova",
- "version": "0.1.0-alpha.27",
+ "version": "0.1.0-alpha.28",
  "build": "dev",
  "channel": "dev",
  "readOnly": true,

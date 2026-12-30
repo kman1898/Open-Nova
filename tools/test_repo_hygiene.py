@@ -147,7 +147,8 @@ DECOMPILED = (r'\b[A-Z][A-Za-z0-9]{1,15}:\d{3,}\b|\b(?:LCA|SC|TGP|DC|NL|HFM|S660
               r'|(?<![.$])\b[A-Z][a-z]\w*\.(?:Get|Set|Send|Read|Is|Has|Write|Load|Save|Convert|Update|Copy)[A-Z]\w*')   # Class.Method
 DECOMPILED_ENFORCED = True        # 2026-10-28: every citation moved to docs/CODE_SOURCES.md (private, not tracked)
 DECOMPILED_KNOWN = set()          # files allowed to cite while not enforced (none left)
-dec = grep(DECOMPILED, only=lambda f: f not in ('tools/test_repo_hygiene.py', 'docs/TESTING.md'))   # these two describe the rule
+dec = grep(DECOMPILED, only=lambda f: f not in ('tools/test_repo_hygiene.py', 'docs/TESTING.md')   # these two describe the rule
+           and not f.startswith('app/vendor/'))   # third-party code as published (flv.js, minified): not ours to word
 by_file = {}
 for d in dec: by_file.setdefault(d.split(':', 1)[0], []).append(d)
 new = sorted(set(by_file) - DECOMPILED_KNOWN)

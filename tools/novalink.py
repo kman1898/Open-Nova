@@ -1844,6 +1844,19 @@ def progress_snapshot():
 def _noprog(what, done, total): pass
 
 
+def _answers_late(link):
+    """True when the processor answers a read past the end late (TcpLink.late; through the pool: its open connection)."""
+    if getattr(link, 'late', None): return True
+    raw = getattr(getattr(link, 'sh', None), 'raw', None)
+    return bool(getattr(raw, 'late', None))
+
+
+# What a card can report, kept between health passes (efficiency review 2026-12-30): the capability table per port and
+# "power supplies not monitored" per cabinet, read again after EXTRAS_TTL s. key = (link tag, sender, port[, card]).
+EXTRAS_TTL = 600.0
+_CAPAB, _NO_PSU = {}, {}
+
+
 def port_unchanged(rt, link, dst, p, prev, probe_end):
     """Live re-check of one port the app already knows (prev = its last chain): the last known card still answers with
     the same size, and (when probe_end) nothing answers past the end."""
@@ -1901,6 +1914,9 @@ def _detect(link, cards, log, probe_timeout, max_cards, known, key=None, end_bud
     # cabled ports all show at once); the end-of-chain probe (panels added at the end) covers end_budget ports per check,
     # rotating, so a 20 x 40-port chassis still answers in a few seconds
     allp = sorted(known)
+    # each end probe costs a late processor ~0.6 s whatever the timeout (the next frame waits for its answer): a few ports
+    # per check there (cabinets added at the end show within a few checks), all of them elsewhere
+    if known and _answers_late(link): end_budget = min(end_budget, 3)
     start = ROTATE.get(key, 0) % max(1, len(allp))
     probe_now = set(allp[start:start + end_budget] + allp[:max(0, start + end_budget - len(allp))]) if known else set()
     if known: ROTATE[key] = start + end_budget
@@ -1927,7 +1943,10 @@ def _detect(link, cards, log, probe_timeout, max_cards, known, key=None, end_bud
         for p in sorted(walk):
             prog('Finding cabinets', done_ports - int(nports) + p, total_ports)
             prev = known.get('%d:%d' % (dst, p))
-            if prev is not None and (dst, p) not in backup_of and port_unchanged(rt, link, dst, p, prev, '%d:%d' % (dst, p) in probe_now):
+            # the quick check (last card + end probe, on the primary only) also for a port with a backup pair, as long as its last
+            # chain had no cabinet fed from the backup; a port in a break is walked again every time
+            whole = (dst, p) not in backup_of or not any(isinstance(c, dict) and c.get('via') == 'backup' for c in prev or [])
+            if prev is not None and whole and port_unchanged(rt, link, dst, p, prev, '%d:%d' % (dst, p) in probe_now):
                 ports[p] = prev; continue
             chain, last, via = [], None, (None if p in lp else 'backup')
             for i in range(max_cards):
@@ -2712,12 +2731,17 @@ def ber_clear(link, targets, log):
 
 
 def _card_extras(rt, link, at, i, capab):
-    """Bit errors / disconnects / power supplies of card i on (sender, port) at, as its capability table allows."""
-    out = {}
+    """Bit errors / disconnects / power supplies of card i on (sender, port) at, as its capability table allows. The table is
+    kept per port, and a card whose supplies read "not monitored" isn't asked again, for EXTRAS_TTL s (_CAPAB, _NO_PSU)."""
+    out, now, tag = {}, time.time(), getattr(link, 'tag', '')
     try:
         if capab is None:
-            t = rt.read(link, at[0], at[1], i, 0x02000220, 64)
-            capab = {'ber': bool(t[2] & 0x02), 'psu2': bool(t[2] & 0x04), 'disc': bool(t[16] & 0x02)} if len(t) > 16 else {}
+            kc = (tag, at[0], at[1]); hit = _CAPAB.get(kc)
+            if hit and now - hit[0] < EXTRAS_TTL: capab = hit[1]
+            else:
+                t = rt.read(link, at[0], at[1], i, 0x02000220, 64)
+                capab = {'ber': bool(t[2] & 0x02), 'psu2': bool(t[2] & 0x04), 'disc': bool(t[16] & 0x02)} if len(t) > 16 else {}
+                _CAPAB[kc] = (now, capab)
             out['_capab'] = capab
         if capab.get('ber') or capab.get('disc'):   # LCT's bit-error dialog reads both on every card [R]; [0] = 05 says it counts
             b = rt.read(link, at[0], at[1], i, 0x0200014A, 3)
@@ -2725,9 +2749,12 @@ def _card_extras(rt, link, at, i, capab):
             if b[0] == 0x05: out['bitErrors'] = b[1] | (b[2] << 8)    # FFFF = saturated
         if capab.get('disc'):
             out['disconnects'] = rt.read(link, at[0], at[1], i, 0x020004FB, 1)[0]
-        if capab.get('psu2'):
+        kp = (tag, at[0], at[1], i)
+        if capab.get('psu2') and now - _NO_PSU.get(kp, -1e9) >= EXTRAS_TTL:
             v = rt.read(link, at[0], at[1], i, 0x14000420, 8)
             out['psu'] = psu_state(v)   # two supplies (None: not monitored)
+            if out['psu'] is None: _NO_PSU[kp] = now
+            else: _NO_PSU.pop(kp, None)
     except LinkError:
         pass
     return out

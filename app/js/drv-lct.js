@@ -468,13 +468,14 @@ var DRV_LCT = {
   // the last values in between).
   monitor: function (d, o) {
     var cards = cardsOfDevice(d), now = Date.now(), ex = DRV_LCT.extrasAt || (DRV_LCT.extrasAt = {});
-    var extras = !ex[d.id] || now - ex[d.id] > 30000; if (extras) ex[d.id] = now;
+    // every 30 s counted from the END of the last extras pass (stamped at the start, a pass over 30 s meant extras every pass)
+    var extras = !ex[d.id] || now - ex[d.id] > 30000; if (extras) ex[d.id] = Infinity;
     return DRV.post('lct', '/api/hw/health', { host: d.hw.host, port: d.hw.port, known: o.known || {}, pairs: o.pairs || [], extras: extras,
       cards: cards.map(function (c, i) { return { dst: i, ports: P.processors[c].ports }; }) }).then(function (r) {
       if (r.ok && r.health) r.health.extras = extras;   // this poll read bit errors / disconnects / power supplies (app-health)
-      if (r.busy && extras) delete ex[d.id];             // the helper's link is held by a Send / Save: read them next time
+      if (extras) { if (r.busy || !r.ok) delete ex[d.id]; else ex[d.id] = Date.now(); }   // busy / failed: read them next time
       return r.ok ? drvResult(true, { health: r.health }) : drvResult(false, { error: r.error || 'health failed', busy: !!r.busy });
-    });
+    }, function (e) { if (extras) delete ex[d.id]; throw e; });   // the helper didn't answer: extras next time, not never
   },
   // ---------------------------------------------------------------- Correction tab (app-correction.js, helper /api/hw/calib)
   // NovaLCT's calibration windows as captured (docs\CAPTURE_CALIBRATION.md [R]): the Online Calibration switch (0x02000051

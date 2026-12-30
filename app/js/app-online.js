@@ -441,10 +441,20 @@ function olIsH(d) {
     (procModel(d.model).family === 'H series' || (d.hw.senders || []).some(olHCard)));
 }
 // The H's web info read with the saved login (nothing is sent when none is saved); then the chassis model.
+// The H's factory login (user, 2026-12-30: "by default make the password admin … it's the default"): with no login saved for
+// an H, Open Nova tries admin / admin once per session by itself; the H login dialog starts with it filled in.
+var H_DEFAULT_LOGIN = { user: 'admin', pass: 'admin' };
 function olWebRefresh(d) {
   if (!olIsH(d)) return Promise.resolve(null);
   return DRV.post('lct', '/api/hw/hweb/info', { host: d.hw.host }).then(function (r) {
     hw.hweb = hw.hweb || {}; hw.hweb[d.hw.host] = { login: !!r.login, error: r.ok ? '' : r.error };
+    if (!r.ok && !r.login && d.hw && !(ol.hwebTried || (ol.hwebTried = {}))[d.hw.host]) {   // nothing saved: the factory login, once
+      var host = d.hw.host; ol.hwebTried[host] = 1;
+      return DRV.post('lct', '/api/hw/hweb/login', { host: host, username: H_DEFAULT_LOGIN.user, password: H_DEFAULT_LOGIN.pass }).then(function (x) {
+        log('h_login', { processor: deviceLabel(d), host: host, ok: !!x.ok, error: x.ok ? undefined : x.error, model: x.ok ? x.modelId : undefined, auto: 'factory login' });
+        return x.ok ? olWebRefresh(d) : r;
+      }, function () { return r; });
+    }
     if (!r.ok || !d.hw) return r;
     d.hw.web = { modelId: r.modelId, ledCards: r.ledCards || [], sw: r.softwareVersion || '' };
     if (!olChassis(d)) { ui.lastSnap = snapshot(); save(); }   // what was read isn't an undo step
@@ -486,7 +496,8 @@ function hlOpen(d) {
   $('hlHint').textContent = 'The login of the H’s own web page. Open Nova reads its chassis model and output cards with it. Kept on this computer only (not in the project), sent only to ' + d.hw.host + '.';
   var st = hw.hweb && hw.hweb[d.hw.host];
   $('hlMsg').textContent = st && st.login ? 'A login is saved for ' + d.hw.host + '.' + (st.error ? ' Last try: ' + st.error : '') : '';
-  $('hlPass').value = ''; $('hlDlg').hidden = false; $('hlPass').focus();
+  $('hlUser').value = H_DEFAULT_LOGIN.user; $('hlPass').value = H_DEFAULT_LOGIN.pass;   // the H's factory login, ready to send or change
+  $('hlDlg').hidden = false; $('hlPass').focus(); $('hlPass').select();
 }
 function hlSubmit() {
   var d = deviceById(ol.hl); if (!d || !d.hw) return;

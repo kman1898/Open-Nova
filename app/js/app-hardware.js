@@ -363,7 +363,7 @@ function hwTick() {
     if (!d.hw || d.hw.live === false || !DRV.caps(d).live || (hw.helper === false && d.hw.kind !== 'offline')) return;   // simulated: no helper needed
     if (typeof olPolls === 'function' && !olPolls(d)) return;   // online, not connected: not asked until a search finds it (app-online.js)
     var w = hw.watch[d.id] || (hw.watch[d.id] = {}), gap = DRV.of(d).liveMs || 4000;
-    if (w.inflight || (w.done && Date.now() - w.done < (w.err ? gap * 3 : gap))) return;
+    if (w.inflight || (typeof hlt !== 'undefined' && (hlt.watch[d.id] || {}).inflight) || (w.done && Date.now() - w.done < (w.err ? gap * 3 : gap))) return;   // not beside a health pass
     hwDetect(d, true);
   });
 }

@@ -237,8 +237,41 @@ function run(w, toasts, posts) {
             return !!btn && !!x && !!x.readOne && /just now on its own/.test(box.textContent) || 'button ' + !!btn + ', key ' + key + ', read ' + !!(x && x.readOne) + ': ' + (box && box.textContent.slice(0, 160));
           });
           w.hlt.mapPick = null; w.hltMapPick();
-          // ---------------------------------------------------------------- Screen settings, presets, schedules, backup, service, info
-          return Promise.all([w.DRV.of(pro).screenSet(pro, 'gamut', 'dcip3'), w.DRV.of(h5).screenSet(h5, 'gamut', 'dcip3'), w.DRV.of(pro).readColor(pro)]);
+          // the H's MVR streams (app-mvr.js): with no MVR card there, every transport is tried, the reasons shown, and it waits to retry
+          var keepCfg = null; try { keepCfg = w.localStorage.getItem('opennova.mvr'); } catch (e) { keepCfg = null; }
+          w.mvrSaveCfg({ host: '127.0.0.1', port: 9, app: 'echo', streams: ['stream.live', 'stream0.live'], screen: 0, target: 0.6 });
+          w.setTab('mvr');
+          var opened = !d.getElementById('modMvr').hidden && !!d.getElementById('mvrVideo') && d.querySelectorAll('#mvrHead [data-mvr="tab"]').length === 2 && w.mvr.big.on;
+          return wait(6000).then(function () {
+            t('MVR tab: a tab per stream (the screen output marked); with no MVR card it tries WebRTC, WS-FLV and HLS, says why, and retries', function () {
+              var why = (d.getElementById('mvrWhy') || {}).textContent || '', pill = d.getElementById('mvrPill');
+              var r = opened && /screen/.test(d.querySelector('#mvrHead [data-mvr="tab"]').textContent) && pill && /bad/.test(pill.className) && /again in/.test(pill.textContent) && /WebRTC/.test(why) && /WS-FLV/.test(why) && /HLS/.test(why);
+              return r || 'opened ' + opened + ', pill "' + (pill && pill.className + ' ' + pill.textContent) + '", why "' + why + '"';
+            });
+            // Live view on the Monitor map: the H5 counts as an H on the network for this check
+            var keepH = w.olIsH; w.olIsH = function (x) { return !!x && x.id === h5.id; };
+            w.setTab('health'); w.renderHealth.snap = null; d.getElementById('hmBody').dataset.key = ''; w.renderHealth();
+            t('MVR tab: leaving it stops its stream', function () { return !w.mvr.big.on || 'still playing'; });
+            var lb = d.querySelector('#hmBody [data-hmlive]');
+            if (lb) lb.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+            var lay = d.getElementById('hmLive'), lr = lay.getBoundingClientRect(), sc = d.querySelector('#hmBody .hm-screen.live'), sv = sc && sc.querySelector('.hm-svg').getBoundingClientRect();
+            t('Monitor: Live view puts the MVR screen stream under the H’s screen (cabinets see-through, outlined by status), placed over its cabinets', function () {
+              var bad = [];
+              if (!lb) bad.push('no Live view button');
+              if (!w.hlt.live || !w.mvr.live.on) bad.push('not on / not playing');
+              if (!sc || !d.getElementById('hmLivePill')) bad.push('no live screen / pill');
+              if (lay.hidden || lr.width < 50 || lr.height < 20) bad.push('layer ' + lay.hidden + ' ' + Math.round(lr.width) + '×' + Math.round(lr.height));
+              else if (sv && (lr.left < sv.left - 2 || lr.right > sv.right + 2 || lr.top < sv.top - 2 || lr.bottom > sv.bottom + 2)) bad.push('layer outside the map');
+              if (sc && !sc.querySelector('.hm-liveedge')) bad.push('no status outlines');
+              return bad.length ? bad.join('; ') : true;
+            });
+            var lb2 = d.querySelector('#hmBody [data-hmlive]'); if (lb2) lb2.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+            t('Monitor: Live view off stops the stream and hides the picture', function () { return !w.hlt.live && !w.mvr.live.on && d.getElementById('hmLive').hidden || JSON.stringify({ live: w.hlt.live, on: w.mvr.live.on }); });
+            w.olIsH = keepH; w.renderHealth.snap = null; d.getElementById('hmBody').dataset.key = ''; w.renderHealth();
+            try { if (keepCfg == null) w.localStorage.removeItem('opennova.mvr'); else w.localStorage.setItem('opennova.mvr', keepCfg); } catch (e) { /* none */ }
+            // ---------------------------------------------------------------- Screen settings, presets, schedules, backup, service, info
+            return Promise.all([w.DRV.of(pro).screenSet(pro, 'gamut', 'dcip3'), w.DRV.of(h5).screenSet(h5, 'gamut', 'dcip3'), w.DRV.of(pro).readColor(pro)]);
+          });
         });
       });
     }).then(function (r) {

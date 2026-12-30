@@ -150,6 +150,44 @@ ok(one['side'] == 'primary' and 'backupIndex' not in one, 'Read now: a cabinet o
 one = novalink.read_cabinet(lk5, 0, 1, 30, 24, [0, 3], logs.append, 0.3)
 ok(one['dark'] and one['side'] == 'none', 'Read now: a cabinet nobody answers for is dark, not an error')
 ok('/api/hw/read-cabinet' in alpha.READ if 'alpha' in dir() else __import__('alpha').READ.__contains__('/api/hw/read-cabinet'), 'Read now passes the read-only gate (it only reads)')
+# ------------------------------------------------------------------ efficiency (review of 2026-12-30)
+def ring(dst, dev, port, card, addr, n):   # a whole ring: port 0 has 8 cabinets, its backup port 2 the same far end
+    if dev == 0 and addr == 0x02000000: b = bytearray(n); b[31] = 0x0F; return 0, bytes(b)
+    if dev == 0: return 0, bytes(n)
+    if port == 0 and card < 8:
+        if addr == 0x02000000: b = bytearray(32); b[0x17] = 84; b[0x19] = 168; return 0, bytes(b)
+        if addr == 0x02000220: t = bytearray(64); t[2] = 0x06; return 0, bytes(t)      # bit errors + two supplies
+        if addr == 0x0200014A: return 0, bytes([5, 0, 0])
+        if addr == 0x14000420: return 0, bytes(8)                                     # supplies not monitored
+        return 0, bytes(n)
+    return 1, b''
+seen6 = []
+srv6 = tg_server(ring, seen6); h6, pt6 = srv6.getsockname(); lk6 = novalink.TcpLink(h6, pt6, 2.0)
+rp = [{'ps': 0, 'pp': 0, 'bs': 0, 'bp': 2}]
+first = novalink.detect(lk6, [{'dst': 0, 'ports': 4}], logs.append, 0.3, pairs=rp)
+del seen6[:]
+again = novalink.detect(lk6, [{'dst': 0, 'ports': 4}], logs.append, 0.3, pairs=rp, known={'0:0': first[0]['ports'][0]}, key='ring-test')
+cab_reads = [q for q in seen6 if q[2] == 1 and q[3] in (0, 2)]   # ports 1 / 3 are linked and empty: walked once, as any new port
+ok(len(again[0]['ports'][0]) == 8 and len(cab_reads) == 2, 'live detect: a paired port with a whole chain takes the quick check (last card + end probe), not a re-walk', len(cab_reads))
+broken = [dict(c) for c in first[0]['ports'][0]]; broken[-1]['via'] = 'backup'
+del seen6[:]
+novalink.detect(lk6, [{'dst': 0, 'ports': 4}], logs.append, 0.3, pairs=rp, known={'0:0': broken}, key='ring-test2')
+ok(len([q for q in seen6 if q[2] == 1 and q[3] == 0]) >= 8, 'live detect: a port whose last chain was split is walked again in full')
+known6 = {'0:0': first[0]['ports'][0]}
+del seen6[:]
+novalink.health(lk6, [{'dst': 0, 'ports': 4}], rp, known6, logs.append, 0.3, extras=True)
+n1 = (len([q for q in seen6 if q[5] == 0x02000220]), len([q for q in seen6 if q[5] == 0x14000420]))
+del seen6[:]
+novalink.health(lk6, [{'dst': 0, 'ports': 4}], rp, known6, logs.append, 0.3, extras=True)
+n2 = (len([q for q in seen6 if q[5] == 0x02000220]), len([q for q in seen6 if q[5] == 0x14000420]), len([q for q in seen6 if q[5] == 0x0200014A]))
+ok(n1 == (1, 8) and n2 == (0, 0, 8), 'extras: the capability table and "supplies not monitored" are kept between passes; bit errors are read every time', (n1, n2))
+lk6.late = True
+budgets = []
+keep_rot = dict(novalink.ROTATE)
+del seen6[:]
+novalink.detect(lk6, [{'dst': 0, 'ports': 4}], logs.append, 0.3, pairs=rp, known={'0:0': first[0]['ports'][0], '0:1': [], '0:3': []}, key='late-test')
+ok(novalink.ROTATE.get('late-test') == 3 and novalink._answers_late(lk6), 'live detect on a processor that answers late: end probes on 3 ports per check, not all', novalink.ROTATE.get('late-test'))
+lk6.close(); srv6.close()
 pg = novalink.progress_fn('10.20.30.40:5200'); pg('Reading cabinets', 5, 402)
 snap = novalink.progress_snapshot()
 ok(snap.get('10.20.30.40:5200', {}).get('done') == 5 and snap['10.20.30.40:5200']['total'] == 402, 'the progress of a read is kept per link while it runs')

@@ -46,6 +46,8 @@
 !/app/js/
 !/app/looks/
 !/app/fonts/
+# third-party browser code, as published (flv.js for the MVR stream: Apache-2.0, its licence beside it)
+!/app/vendor/
 !/app/tests/
 
 # the helper (tools/): runtime modules, the build script and the tests that need no private data

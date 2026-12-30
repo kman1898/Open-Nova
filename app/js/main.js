@@ -49,6 +49,7 @@ bindControls();    // the pro look's segmented buttons, spin boxes, slider fill 
 bindPreview();     // View ▸ Content: a picture under the cabinets (app-preview.js)
 bindNavigator();   // View ▸ Navigator: the small map at the canvas's bottom right (app-navigator.js)
 bindHealth();      // the Monitor tab and the Layout canvas's Live view (app-health.js)
+bindMvr();         // the H's MVR card stream on the Monitor tab (app-mvr.js)
 bindSupport();      // Tools ▸ Support bundle (app-support.js)
 bindService();      // Processors ▸ Hardware ▸ Service: restart / factory reset behind a caution dialog (app-service.js)
 bindDiag();         // Tools ▸ Diagnostics: the helper's flight recorder (app-diag.js)

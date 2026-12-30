@@ -26,6 +26,7 @@ var TABS = [   // the tab bar, in Unico / VMP order (user: keep the tabs consist
   { id: 'presets', label: 'Preset', main: 'modPresets', built: true },
   { id: 'health', label: 'Monitor', main: 'modHealth', built: true },
   { id: 'schedule', label: 'Schedule', main: 'modSchedule', built: true },
+  { id: 'mvr', label: 'MVR', main: 'modMvr', built: true },   // the H's MVR card streams (app-mvr.js)
   { id: 'dashboard', label: 'Dashboard', main: 'modDashboard', built: true, bar: false },   // click the project in the tree
   { id: 'maintain', label: 'Maintain', main: 'modMaintain', built: true, bar: false },     // Tools ▸ Maintain (menu bar)
   { id: 'library', label: 'Cabinet library', main: 'modLibrary', built: true, bar: false },  // Tools ▸ Cabinet library
@@ -75,7 +76,7 @@ function setTab(t) {
 
 // ------------------------------------------------------------------ shortcut sheet
 var SHORTCUTS = [
-  ['Tabs', [['Alt+1 … Alt+8', 'Device, Layout, Correction, Screen Settings, Backup, Preset, Monitor, Schedule'], ['?', 'This sheet (also Help ▸ Keyboard Shortcuts)'], ['F10 / Alt', 'The menu bar (File); arrows walk the menus, Esc closes'], ['Ctrl+E', 'Export (NovaLCT .scr)']]],
+  ['Tabs', [['Alt+1 … Alt+9', 'Device, Layout, Correction, Screen Settings, Backup, Preset, Monitor, Schedule, MVR'], ['?', 'This sheet (also Help ▸ Keyboard Shortcuts)'], ['F10 / Alt', 'The menu bar (File); arrows walk the menus, Esc closes'], ['Ctrl+E', 'Export (NovaLCT .scr)']]],
   ['Show', [['Alt+B', 'Blackout every linked processor (again = picture back)'], ['Alt+F', 'Freeze (again = unfreeze)'], ['Alt+N', 'Normal: picture back, test patterns and freeze off']]],
   ['Everywhere', [['Ctrl+Z / Ctrl+Y', 'Undo / redo (Ctrl+Shift+Z also redoes)'], ['Esc', 'Close a menu, leave a tool, clear the selection'],
     ['Ctrl+Alt+= / Ctrl+Alt+− / Ctrl+Alt+0', 'Interface size: bigger / smaller / 100 % (View ▸ Interface Size; text only: View ▸ Text Size)']]],
@@ -191,8 +192,8 @@ function bindShell() {
     var a = document.activeElement, typing = a && /INPUT|SELECT|TEXTAREA/.test(a.tagName);
     var logOpen = $('logDlg') && !$('logDlg').hidden, scfgOpen = $('scfgDlg') && !$('scfgDlg').hidden;
     if (typeof uiSizeKey === 'function' && uiSizeKey(e)) return;   // Ctrl+Alt+= / − / 0: interface size, on every tab (app-forms.js)
-    if (e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-9]$/.test(e.code)) {
-      var barTabs = TABS.filter(function (t) { return t.bar !== false && !t.hide; }), bt = barTabs[+e.code.slice(5) - 1];
+    if (e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[0-9]$/.test(e.code)) {   // Alt+1 … 9 = the bar's tabs in order (Source is hidden), Alt+0 = a tenth
+      var barTabs = TABS.filter(function (t) { return t.bar !== false && !t.hide; }), bt = barTabs[(+e.code.slice(5) || 10) - 1];
       if (bt) { e.preventDefault(); e.stopPropagation(); setTab(bt.id); }
       return;
     }

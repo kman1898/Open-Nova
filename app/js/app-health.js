@@ -44,7 +44,7 @@ var HLT_ENDS = { 'data link restored': /^data link broken/, 'voltage normal': /^
 function hltPoll(d) {
   var w = hlt.watch[d.id] || (hlt.watch[d.id] = {});
   if (w.inflight) return;
-  w.inflight = true;
+  w.inflight = true; w.t0 = Date.now();
   var gen = (hw.gen || {})[d.id] || 0, cg = w.cgen || 0, known = {}, lv = hw.live[d.id];
   if (lv) lv.cards.forEach(function (c, i) { Object.keys(c.ports).forEach(function (p) { known[i + ':' + p] = c.ports[p]; }); });
   // only pairs whose primary port carries panels: an unused pair has nothing to lose ("redundancy lost" was noise, H5 2026-10-11)
@@ -70,7 +70,7 @@ function hltPoll(d) {
     w.err = e.message;
   })
     .then(function () {   // only readings changed: the canvas (and the pipeline strip) are enough, not a whole renderAll
-      w.inflight = false; w.done = Date.now(); if (ui.tab === 'health') renderHealth(); if (ui.tab === 'maintain') renderMaintain();
+      w.inflight = false; w.done = Date.now(); w.took = w.done - (w.t0 || w.done); if (ui.tab === 'health') renderHealth(); if (ui.tab === 'maintain') renderMaintain();
       if (hlt.view !== 'off') { renderCanvas(allCells()); if (typeof renderPipe === 'function') renderPipe(); }
     });
 }
@@ -577,8 +577,10 @@ function hltTick() {
   (P.devices || []).forEach(function (d) {
     if (!d.hw || (hw.helper === false && d.hw.kind !== 'offline')) return;   // a simulated processor needs no helper
     if (typeof olPolls === 'function' && !olPolls(d)) return;   // online, not connected: not asked until a search finds it (app-online.js)
-    var w = hlt.watch[d.id] || (hlt.watch[d.id] = {}), gap = HLT_MS[d.hw.kind] || 5000;
-    if (w.inflight || (w.done && Date.now() - w.done < (w.err ? gap * 3 : gap))) return;
+    // never beside the live detect on the same processor (one link: each waits for the other's frames), and at least twice
+    // the last pass apart, so a slow processor isn't asked faster than it answers (efficiency review 2026-12-30)
+    var w = hlt.watch[d.id] || (hlt.watch[d.id] = {}), gap = Math.max(HLT_MS[d.hw.kind] || 5000, 2 * (w.took || 0));
+    if (w.inflight || (hw.watch[d.id] || {}).inflight || (w.done && Date.now() - w.done < (w.err ? gap * 3 : gap))) return;
     hltPoll(d);
   });
 }
@@ -670,11 +672,15 @@ function hltMapHtml() {
   var cellsBy = allCells(), ports = hwPortCells(), out = '', pl = hltPlaces();   // the badges count as the Monitor tile does
   var hs = hltDevs().map(function (d) { return hlt.by[d.id]; }).filter(Boolean), gone = typeof olGone === 'function' ? olGone() : [];
   var portInfo = function (card, port) { for (var i = 0; i < hs.length; i++) for (var j = 0; j < hs[i].ports.length; j++) { var p = hs[i].ports[j]; if (p.card === card && p.port === port) return p; } return null; };
+  var liveDone = false;
   P.lct.forEach(function (lc) {
     if (gone.length && !olLcShown(lc, gone)) return;
+    var lo = typeof lctOwner === 'function' ? lctOwner(lc) : null;
+    var liveHere = !!hlt.live && !liveDone && !!(lo && typeof olIsH === 'function' && olIsH(lo)) && (hlt.mapView || 'status') === 'status';
     var cells = [];
     P.screens.forEach(function (s) { if (s.screenId === lc.id) (cellsBy[s.id] || []).forEach(function (c) { if (!c.hole) cells.push(c); }); });
     if (!cells.length) return;
+    if (liveHere) liveDone = true;
     var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     cells.forEach(function (c) { x0 = Math.min(x0, c.x); y0 = Math.min(y0, c.y); x1 = Math.max(x1, c.x + c.w); y1 = Math.max(y1, c.y + c.h); });
     var W = x1 - x0, H = y1 - y0, pad = Math.max(W, H) * 0.03, u = Math.max(W, H) / 700;   // u = one screen pixel at ~700 px wide
@@ -687,7 +693,7 @@ function hltMapHtml() {
       him.items.forEach(function (it) { if (it.w) hset[it.c.k + '@' + it.c.x + ',' + it.c.y] = it; }); }
     cells.forEach(function (c) {
       var x = hltCabinet(c), st = hltState(x), view = mv, hit = him && hset[c.k + '@' + c.x + ',' + c.y];
-      var fill = view === 'ber' ? watchBerFill(x) : hit ? 'rgba(0,0,0,0)' : st.fill;
+      var fill = view === 'ber' ? watchBerFill(x) : hit || liveHere ? 'rgba(0,0,0,0)' : st.fill;
       var list = ports[c.sender + ':' + c.port] || [], idx = -1;
       for (var j = 0; j < list.length; j++) if (list[j].x === c.x && list[j].y === c.y) { idx = j; break; }
       var dv = deviceOfCard(c.sender), pk = (dv && dv.id) + '|' + c.sender + '|' + c.port + '|' + idx;
@@ -711,7 +717,8 @@ function hltMapHtml() {
           '<circle class="hm-mark" cx="' + (c.x + c.w - sw - rr * 1.4) + '" cy="' + (c.y + sw + rr * 1.4) + '" r="' + rr + '" fill="' + (live.length ? mc : 'none') + '" stroke="' + (live.length ? '#fff' : mc) + '" stroke-width="' + rr * 0.4 + '"/>';
       }
       svg += '<g class="hm-cab" data-cab="' + c.sender + ':' + c.port + ':' + idx + '"><title>' + esc(tip) + '</title><rect x="' + c.x + '" y="' + c.y + '" width="' + c.w + '" height="' + c.h + '" fill="' + fill + '" stroke="#0b0e14" stroke-width="' + 2 * u + '"/>' +
-        (st.backup && view !== 'ber' ? '<rect x="' + c.x + '" y="' + c.y + '" width="' + c.w + '" height="' + c.h + '" fill="url(#' + (view === 'status' ? 'hmHatch' : 'hmHatchFine') + ')"/>' : '') +
+        (liveHere ? '<rect class="hm-liveedge" x="' + (c.x + 1.5 * u) + '" y="' + (c.y + 1.5 * u) + '" width="' + Math.max(0, c.w - 3 * u) + '" height="' + Math.max(0, c.h - 3 * u) + '" fill="none" stroke="' + st.fill + '" stroke-width="' + 2.2 * u + '"/>' : '') +
+        (st.backup && view !== 'ber' && !liveHere ? '<rect x="' + c.x + '" y="' + c.y + '" width="' + c.w + '" height="' + c.h + '" fill="url(#' + (view === 'status' ? 'hmHatch' : 'hmHatchFine') + ')"/>' : '') +
         (x && x.dark ? '<path d="M' + (c.x + c.w * .25) + ' ' + (c.y + c.h * .25) + 'L' + (c.x + c.w * .75) + ' ' + (c.y + c.h * .75) + 'M' + (c.x + c.w * .75) + ' ' + (c.y + c.h * .25) + 'L' + (c.x + c.w * .25) + ' ' + (c.y + c.h * .75) + '" stroke="#fff" stroke-width="' + 3 * u + '"/>' : '') + mark;
       if (Math.min(c.w, c.h) / u > 26) svg += '<text x="' + (c.x + 4 * u) + '" y="' + (c.y + 12 * u) + '" font-size="' + 10 * u + '" fill="#fff" font-weight="700" stroke="#000" stroke-width="' + 2 * u + '" paint-order="stroke">' + 'P' + (c.port + 1) + '·' + (idx + 1) + '</text>' +
         (hit ? '<text x="' + (c.x + c.w / 2) + '" y="' + (c.y + c.h * 0.68) + '" text-anchor="middle" dominant-baseline="central" font-size="' + 13 * u + '" fill="#fff" font-weight="700" filter="url(#hmTxt)">' + (view === 'volt' ? hit.v.toFixed(2) : tempFmt(hit.v, 1, true)) + '</text>' : view === 'ber' && x && x.bitErrors ? '<text x="' + (c.x + c.w / 2) + '" y="' + (c.y + c.h * 0.68) + '" text-anchor="middle" dominant-baseline="central" font-size="' + 13 * u + '" fill="#fff" font-weight="700" stroke="#000" stroke-width="' + 2.5 * u + '" paint-order="stroke">' + x.bitErrors + '</text>' : '');
@@ -738,7 +745,9 @@ function hltMapHtml() {
         '<path d="M' + (mx - 5 * bs) + ' ' + (my - 5 * bs) + 'L' + (mx + 5 * bs) + ' ' + (my + 5 * bs) + 'M' + (mx + 5 * bs) + ' ' + (my - 5 * bs) + 'L' + (mx - 5 * bs) + ' ' + (my + 5 * bs) + '" stroke="#fff" stroke-width="' + 3 * bs + '"/></g>';
     });
     svg += '</svg>';
-    out += '<div class="hm-screen"><div class="hm-h"><b>' + esc(lc.name) + '</b><span class="hint">' + cells.length + ' cabinets</span>' +
+    var own = typeof lctOwner === 'function' ? lctOwner(lc) : null, isH = !!(own && typeof olIsH === 'function' && olIsH(own));
+    out += '<div class="hm-screen' + (liveHere ? ' live' : '') + '" data-h="' + (isH ? 1 : 0) + '" data-box="' + [x0, y0, W, H].join(' ') + '"><div class="hm-h"><b>' + esc(lc.name) + '</b><span class="hint">' + cells.length + ' cabinets</span>' +
+      (liveHere ? '<span id="hmLivePill" class="hm-pill mvr-pill wait">Live · …</span>' : '') +
       (counts.err ? '<span class="hm-pill err">' + hltPl(counts.err, 'error') + '</span>' : '') + (counts.warn ? '<span class="hm-pill warn">' + hltPl(counts.warn, 'warning') + '</span>' : '') +
       (counts.backup ? '<span class="hm-pill warn">' + counts.backup + ' on backup</span>' : '') +
       (counts.ok ? '<span class="hm-pill ok">' + counts.ok + ' OK</span>' : '') + (counts.na ? '<span class="hm-pill na">' + counts.na + ' no reading</span>' : '') +
@@ -747,7 +756,9 @@ function hltMapHtml() {
   });
   if (!out) return '';
   var v = hlt.mapView || 'status';
+  var anyH = hltDevs().some(function (d) { return typeof olIsH === 'function' && olIsH(d); });
   return '<div class="hm-card"><div class="hm-top"><b class="dv-h">Cabinet map</b><span class="grow"></span>' +
+    (anyH ? '<button class="mini hm-livebtn' + (hlt.live ? ' on' : '') + '" data-hmlive aria-pressed="' + !!hlt.live + '" title="Live view: the H’s screen output from its MVR card under the cabinets, outlined in their status colours (Status view; MVR tab ▸ Setup for the card)">Live view</button>' : '') +
     '<div class="seg hm-seg"><button data-hm="status"' + (v === 'status' ? ' class="on"' : '') + '>Status</button><button data-hm="temp"' + (v === 'temp' ? ' class="on"' : '') + '>Temperature</button><button data-hm="volt"' + (v === 'volt' ? ' class="on"' : '') + ' title="Supply voltage per cabinet">Voltage</button><button data-hm="ber"' + (v === 'ber' ? ' class="on"' : '') + ' title="Bit errors per cabinet (signal problems on the cable)">Bit errors</button></div></div>' +
     ((v === 'temp' || v === 'volt') && typeof heatLegendBar === 'function' ? (function () {   // the heat image's scale (one per screen; the first one's here)
       var e = heat.img[Object.keys(heat.img).filter(function (k) { return k.indexOf('map:') === 0 && heat.img[k].mode === v; })[0]];
@@ -803,7 +814,7 @@ function hltPickHtml(key) {
       row('Disconnects', cnt(x.disconnects, x.disconnectsRaw), x.disconnects ? 'warn' : '') +
       row('Power supplies', x.psu ? x.psu.map(function (v, k) { return (k + 1) + ' ' + (v === 1 ? 'ok' : v === 0 ? 'FAILED' : '?'); }).join(' · ') : 'not monitored', x.psu && x.psu.indexOf(0) >= 0 ? 'err' : '')
       : row('Reading', x && x.beyond ? 'none — the cable answers with ' + x.det + ' cabinet' + (x.det === 1 ? '' : 's') + ' on this port' : 'none yet')) +
-    row('Read', x && x.readOne ? 'just now on its own (' + tm(x.readOne) + (x.readMs != null ? ', ' + x.readMs + ' ms' : '') + ')' : h && h.at ? Math.max(0, Math.round((Date.now() - h.at) / 1000)) + ' s ago' : null) +
+    row('Read', x && x.readOne ? 'just now on its own (' + tm(x.readOne) + (x.readMs != null ? ', ' + x.readMs + ' ms' : '') + ')' : h && h.at ? '<span class="hl-ago" data-at="' + h.at + '">' + Math.max(0, Math.round((Date.now() - h.at) / 1000)) + '</span> s ago' : null) +
     sec('Port') +
     row('Link', p ? esc(p.link) : null, p && !/^(ok|redundant, ok)$/.test(p.link) ? 'warn' : '') +
     row('Backup port', p && p.backup ? esc(portLabel(p.backup.card, p.backup.port)) + (p.backup.link === false ? ' — no link' : p.backup.link ? ' — link' : '') : p ? 'none' : null, p && p.backup && p.backup.link === false ? 'warn' : '') +
@@ -868,7 +879,7 @@ function hltPortBad(h, p) {
 function hltDeviceHtml(d) {
   var h = hlt.by[d.id], w = hlt.watch[d.id] || {}, m = procModel(d.model).name;
   var out = '<section class="hl-dev"><div class="hl-dev-h"><b title="' + esc(deviceLabel(d) + ' · ' + m + ' · ' + d.hw.name) + '">' + esc(d.name || 'Processor') + '</b> · ' +
-    esc((m && m !== d.name ? m + ' · ' : '') + hwWhere(d.hw.host, d.hw.port)) + (h ? ' <span class="hint">· ' + Math.round((Date.now() - h.at) / 1000) + ' s ago</span>' : '') +
+    esc((m && m !== d.name ? m + ' · ' : '') + hwWhere(d.hw.host, d.hw.port)) + (h ? ' <span class="hint">· <span class="hl-ago" data-at="' + h.at + '">' + Math.round((Date.now() - h.at) / 1000) + '</span> s ago</span>' : '') +
     ' <button class="mini hl-clr" data-hlclear="' + esc(d.id) + '" title="' + esc('Clear this processor’s errors: the events, the marks on the map. ' + hltClearTip(d)) + '">Clear errors</button></div>';
   if (w.err) out += '<p class="hl-err" title="' + esc(w.err) + '">⚠ ' + esc(hwErrText(w.err)) + ' — retrying</p>';   // the same words as the Hardware card (hwErrText, app-hardware.js)
   else if (w.busy && w.busyWhy) out += '<p class="hint" title="' + esc(w.busyWhy) + '">⏸ Paused: ' + esc(w.busyWhy.split(' — ')[0].replace(/^busy: /, '')) + '</p>';
@@ -919,7 +930,8 @@ function renderHealth() {
   if (hm) {
     if (renderHealth.snap !== ui.lastSnap) { renderHealth.snap = ui.lastSnap; renderHealth.rev = (renderHealth.rev || 0) + 1; }   // any commit, even same-length
     var key = (hlt.mapView || 'status') + '|' + watch.set.unit + '|' + (typeof heat !== 'undefined' ? heat.pal + heat.scale : '') + '|' + renderHealth.rev + '|' + hlt.rev + '|' + hltDevs().map(function (d) { var x = hlt.by[d.id]; return d.id + (x ? x.at : 0); }).join(',');
-    if (hm.dataset.key !== key) { hm.dataset.key = key; hm.innerHTML = hltMapHtml(); hltMapPick(); }
+    key += '|' + !!hlt.live;
+    if (hm.dataset.key !== key) { hm.dataset.key = key; hm.innerHTML = hltMapHtml(); hltMapPick(); if (typeof renderMvr === 'function') renderMvr(); }
   }
   // the held errors: still going first, then ended ("ended hh:mm", greyed) — all until the user's Clear
   var ids = {}; hltDevs().forEach(function (d) { ids[d.id] = 1; });
@@ -959,6 +971,10 @@ function bindHealth() {
   if (hmb) hmb.addEventListener('click', function (e) {
     var b = e.target.closest('[data-hm]');
     if (b) { hlt.mapView = b.dataset.hm; log('cabinet_map_view', { view: hlt.mapView }); renderHealth(); return; }
+    if (e.target.closest('[data-hmlive]')) {   // Live view: the MVR card's screen output under the map (app-mvr.js)
+      hlt.live = !hlt.live; if (hlt.live) hlt.mapView = 'status';
+      log('cabinet_map_live', { on: hlt.live }); renderHealth(); if (typeof renderMvr === 'function') renderMvr(); return;
+    }
     if (e.target.closest('[data-pickclose]')) { hlt.mapPick = null; hltMapPick(); return; }
     if (e.target.closest('[data-pickread]') && hlt.mapPick) { hltReadOne(hlt.mapPick); return; }
     if (e.target.closest('[data-pickclear]') && hlt.mapPick) {
@@ -981,6 +997,14 @@ function bindHealth() {
   var cl = $('hlClear');
   if (cl) cl.onclick = function () { log('health_clear_click', { scope: 'all' }); hltClear(null); };
   setInterval(hltTick, 1000);
-  setInterval(function () { if (ui.tab === 'health' && !document.hidden) renderHealth(); }, 1000);   // "n s ago"
+  // every second: the "n s ago" counters only; the whole page is drawn again when something it shows changed (a reading, the
+  // events, the pre-show check, the live states), so hovering and selections aren't reset each second (efficiency review)
+  setInterval(function () {
+    if (ui.tab !== 'health' || document.hidden) return;
+    var k = hltDevs().map(function (d) { var x = hlt.by[d.id], w = hlt.watch[d.id] || {}; return d.id + ':' + (x ? x.at : 0) + ':' + (w.err || '') + ':' + !!w.inflight; }).join(',') +
+      '|' + hlt.log.length + '|' + hlt.rev + '|' + (typeof pre !== 'undefined' ? pre.running + ':' + (pre.result && pre.result.at) : '') + '|' + (ui.lastSnap === renderHealth.snap) + '|' + (Math.floor(Date.now() / 10000));   // the live states' "s ago" every 10 s
+    if (k !== renderHealth.tickKey) { renderHealth.tickKey = k; return renderHealth(); }
+    Array.prototype.forEach.call(document.querySelectorAll('.hl-ago[data-at]'), function (e) { e.textContent = Math.max(0, Math.round((Date.now() - +e.dataset.at) / 1000)); });
+  }, 1000);
   if (typeof bindHeat === 'function') bindHeat();   // the heat map's legend (app-heat.js)
 }

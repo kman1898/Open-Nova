@@ -35,3 +35,8 @@ Trademarks
 Open Nova is an independent project. It is not affiliated with, endorsed by or sponsored by NovaStar or any other
 manufacturer. NovaStar, NovaLCT, VMP, Unico, COEX and other product names are trademarks of their respective owners and
 are used only to describe compatibility.
+
+flv.js 1.6.2 (https://github.com/bilibili/flv.js), app/vendor/flv.min.js: the published npm build, unmodified
+(registry.npmjs.org/flv.js/-/flv.js-1.6.2.tgz, sha512 xre4gUbX1MPtgQRKj2pxJENp/RnaHaxYvy3YToVVCrSmAWUu85b9mug6pTXF6zakUjNP2lFWZ1rkSX7gxhB/2A==),
+used to play the H series MVR card's stream. Copyright Bilibili, Inc.; Apache License 2.0 — app/vendor/LICENSE-flv.js.txt. It
+includes es6-promise (Copyright Yehuda Katz, Tom Dale, Stefan Penner and contributors; MIT, its notice is in the file).

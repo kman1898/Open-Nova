@@ -50,7 +50,7 @@ NOVA = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(NOVA, 'tools'))
 ROOT_FILES = ['opennova.py', 'Start Open Nova.command', 'Start Open Nova.bat', 'start-open-nova.sh', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE']
 APP_FILES = ['index.html', 'app.css', 'polish.css', 'scr.js', 'scfg.js', 'hwsend.js', 'unicosend.js', 'serve.py', 'serve.ps1', 'version.json', 'icon.svg']
-APP_DIRS = ['js', 'tests', 'looks', 'fonts']
+APP_DIRS = ['js', 'tests', 'looks', 'fonts', 'vendor']
 TOOLS = ['novalink.py', 'unicolink.py', 'coexlink.py', 'rcvfile.py', 'rcvguard.py', 'rcvlib.py', 'vmpproject.py', 'netif.py', 'sysdiag.py', 'hweb.py',
          'wirelog.py', 'alpha.py', 'vendortap.py', 'usbcap.py', 'usbauto.py', 'netcap.py', 'netcap_worker.py', 'netyield.py', 'livestate.py', 'livetap.py', 'panels.py', 'hwebmap.py', 'hweb_api.json', 'usbpcap.json', 'tg_registers.json', 'wireshark/novastar.lua', 'get-python.ps1', 'get-python.sh']
 EXEC = ('.command', '.sh')

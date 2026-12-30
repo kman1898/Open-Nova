@@ -502,6 +502,7 @@ function renderAll() {
   renderSchedule();    // Schedule tab (app-schedule.js)
   renderDevices(use);  // Processors tab, when it is shown (app-devices.js)
   renderHealth();      // Health tab, when it is shown (app-health.js)
+  if (typeof renderMvr === 'function') renderMvr();   // the MVR streams: the MVR tab, Live view on the Monitor map (app-mvr.js)
   renderScreenTab();   // Screen Settings tab, when it is shown (app-screen.js)
   renderCorrection();  // Correction tab, when it is shown (app-correction.js)
   renderMenuBar();     // the project's name in the menu bar (app-menubar.js)
