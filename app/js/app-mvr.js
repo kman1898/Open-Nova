@@ -11,7 +11,7 @@
 // stays that far behind, so a latency chaser seeks to the live edge and nudges the rate (about 1.1x). A player runs only
 // while its view is shown. Settings (MVR card address, port, app, stream names, which one is the screen output, target lag)
 // are kept per browser: they belong to the site, not the project. Read-only: it only receives video.
-// Owns: MVR_DEFAULT, mvr, mvrCfg, mvrSaveCfg, mvrUrls, mvrPlayer, mvrFlvLib, renderMvr, mvrTabHtml, mvrTabDraw, mvrLivePlace,
+// Owns: MVR_DEFAULT, mvr, mvrCfg, mvrSaveCfg, mvrUrls, mvrFind, mvrPlayer, mvrFlvLib, renderMvr, mvrTabHtml, mvrTabDraw, mvrLivePlace,
 // mvrLiveScreen, mvrLiveStatus, bindMvr.
 // Depends on: app-core (P, ui, $, esc, toast), app-log (log), app-online (olIsH), app-health (hlt), all at run time.
 // Classic script, not an ES module (see app-core.js); every top-level name is a shared global.
@@ -25,9 +25,10 @@ function mvrCfg() {
   var c = null;
   try { c = JSON.parse(localStorage.getItem('opennova.mvr') || 'null'); } catch (e) { c = null; }
   c = Object.assign({}, MVR_DEFAULT, c || {});
-  if (!c.host) {   // the first H's address + 1 (the user's H: .10, its MVR card: .11)
+  if (!c.host) {   // an MVR card found on the network (app-online.js olTarget nonLed), else the first H's address + 1 (the user's H: .10, its MVR card: .11)
+    var fm = ((typeof hw !== 'undefined' && hw.found) || []).filter(function (x) { return x && x.ip && typeof olTarget === 'function' && olTarget(x).nonLed; })[0];
     var h = (P.devices || []).filter(function (d) { return typeof olIsH === 'function' && olIsH(d); })[0], m = h && /^(\d+\.\d+\.\d+\.)(\d+)$/.exec(h.hw.host);
-    c.host = m ? m[1] + Math.min(254, +m[2] + 1) : '';
+    c.host = fm ? String(fm.ip) : m ? m[1] + Math.min(254, +m[2] + 1) : '';
   }
   if (!Array.isArray(c.streams) || !c.streams.length) c.streams = MVR_DEFAULT.streams.slice();
   c.screen = Math.max(0, Math.min(c.streams.length - 1, +c.screen || 0));
@@ -35,7 +36,7 @@ function mvrCfg() {
 }
 function mvrSaveCfg(c) { try { localStorage.setItem('opennova.mvr', JSON.stringify(c)); } catch (e) { /* private mode: this session only */ } }
 function mvrUrls(c, s) {
-  var base = c.host + ':' + c.port + '/' + encodeURIComponent(c.app) + '/' + encodeURIComponent(s);
+  var base = c.host + ':' + c.port + '/' + String(c.app).split('/').map(encodeURIComponent).join('/') + '/' + encodeURIComponent(s);
   return { ws: 'ws://' + base + '.flv', hls: 'http://' + base + '/hls.m3u8',
     rtc: 'http://' + c.host + ':' + c.port + '/index/api/webrtc?app=' + encodeURIComponent(c.app) + '&stream=' + encodeURIComponent(s) + '&type=play' };
 }
@@ -192,8 +193,34 @@ function mvrTabHtml() {
       '<label>Streams <input name="streams" value="' + esc(c.streams.join(', ')) + '" spellcheck="false" title="Comma-separated"></label>' +
       '<label>Screen output <select name="screen" title="The stream that shows the screen (Live view on the Monitor tab)">' + c.streams.map(function (s, i) { return '<option value="' + i + '"' + (i === c.screen ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('') + '</select></label>' +
       '<label>Target lag <input name="target" type="number" min="0.2" max="5" step="0.1" value="' + esc(String(c.target)) + '"> s</label>' +
-      '<button class="mini primary" type="submit">Play</button></form>' : '') +
+      '<button class="mini primary" type="submit">Play</button>' +
+      '<button class="mini" type="button" data-mvr="find" title="Look for the stream: the usual ports on the MVR card and on the H, and the addresses the H’s own web page uses (read-only)"' + (mvr.finding ? ' disabled' : '') + '>' + (mvr.finding ? 'Looking…' : 'Find the stream') + '</button></form>' +
+      (mvr.found ? '<div class="mvr-found hint">' + mvr.found + '</div>' : '') : '') +
     '<p class="hint mvr-why" id="mvrWhy">' + esc(mvr.big && mvr.big.why || '') + '</p>';
+}
+// Find the stream (MVR ▸ Setup; user, 2026-12-31: the H's own Multiviewer page plays it while <card>:8000 refused): Open
+// Nova's server asks the usual ports on the card and the H, and reads the H's web page for the addresses it builds
+// (app/serve.py /api/mvr/find). The first that answers is used; all of it goes in the log.
+function mvrFind() {
+  var c = mvrCfg(), h = (P.devices || []).filter(function (d) { return typeof olIsH === 'function' && olIsH(d); })[0];
+  mvr.finding = true; mvr.found = ''; mvrTabDraw();
+  var q = 'mvr=' + encodeURIComponent(c.host) + '&h=' + encodeURIComponent(h ? h.hw.host : '') + '&app=' + encodeURIComponent(c.app) + '&stream=' + encodeURIComponent(c.streams[Math.min(mvr.tab, c.streams.length - 1)]);
+  log('mvr_find', { mvr: c.host, h: h ? h.hw.host : '' });
+  return fetch('/api/mvr/find?' + q, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+    mvr.finding = false;
+    if (!j.ok) { mvr.found = esc(j.error || 'nothing'); return mvrTabDraw(); }
+    var m = j.found[0] && /^http:\/\/([\d.]+):(\d+)\/(.+)\/[^/]+\.flv$/.exec(j.found[0]);
+    log('mvr_find_done', { found: j.found, hints: (j.hints || []).length });
+    if (m) {
+      c.host = m[1]; c.port = +m[2]; c.app = m[3]; mvrSaveCfg(c);
+      mvr.found = 'Found: <b>' + esc(j.found[0]) + '</b> — using it.';
+      mvr.setup = false; mvrTabDraw(); mvr.big.stop(); if (mvr.live.on) mvr.live.stop(); return renderMvr();
+    }
+    var ref = j.tried.filter(function (x) { return /^HTTP/.test(x.result); });
+    mvr.found = 'No stream on the usual ports' + (ref.length ? ' (answering: ' + ref.slice(0, 4).map(function (x) { return esc(x.url.replace(/^http:\/\//, '') + ' ' + x.result); }).join(', ') + ')' : ' (nothing answered)') + '.' +
+      (j.hints && j.hints.length ? '<br>The H’s page mentions:<br><code>' + j.hints.slice(0, 8).map(esc).join('</code><br><code>') + '</code>' : '');
+    mvrTabDraw();
+  }, function (e) { mvr.finding = false; mvr.found = 'Open Nova’s server: ' + esc(e.message); mvrTabDraw(); });
 }
 function mvrTabDraw() { var h = $('mvrHead'); if (h) h.innerHTML = mvrTabHtml(); var st = $('mvrStage'); if (st) st.classList.toggle('fill', mvr.fill); }
 
@@ -259,6 +286,7 @@ function bindMvr() {
       var a = t.dataset.mvr;
       if (a === 'fill') { mvr.fill = !mvr.fill; return mvrTabDraw(); }
       if (a === 'setup') { mvr.setup = !mvr.setup; return mvrTabDraw(); }
+      if (a === 'find') return mvrFind();
       if (a === 'tab') { mvr.tab = +t.dataset.i; log('mvr_stream', { stream: mvrCfg().streams[mvr.tab] }); mvrTabDraw(); return renderMvr(); }
     });
     head.addEventListener('submit', function (e) {

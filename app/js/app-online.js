@@ -14,7 +14,7 @@
 // on this computer only (tools/hweb.py), never in the project or the log.
 // Owns: olGuessName, ol, olMode, olLinked, olWorkspace, olMoveOnline, olAfterLink, olSetMode, olSame, olInProject, olHCard, olModel, olWhere, olNonLed, olCards, olTarget, olFit, olLinkHw, olAdd,
 // olFixLinked, olFwHtml, olFoundHtml, olFoundList, olSearch, olAddAddress, olIsH, olWebRefresh, olChassis, hlOpen, hlSubmit, hlForget, bindOnline,
-// OL_WAIT_MS, OL_GRACE_MS, OL_RETRY_MS, olDown, olAnswers, olConn, olConnected, olShown, olShownDevices, olGone, olLcShown,
+// OL_WAIT_MS, OL_GRACE_MS, OL_RETRY_MS, OL_FIRST_MS, olDown, olAnswers, olConn, olConnected, olShown, olShownDevices, olGone, olLcShown,
 // olPolls, olConnTick, olView, olGoneRender, olFindAgain.
 // Depends on: app-core (P, ui, $, uid, esc, toast, commit, snapshot, save), app-log (log), drv-core (DRV), app-processors
 // (PROC_MODELS, PROC_ORDER, OUTPUT_CARDS, procModel, procUnset, cardsOfDevice, cardList, applyCards, cardsForModel,
@@ -311,7 +311,7 @@ function olAddAddress() {
 // only mention: Device's "N processors not connected ▸" fold (address, Remove from project, Find again). A search that
 // finds it again (the background one every minute, the Add processor list, Find again) lets the polls try for OL_RETRY_MS;
 // its first answer shows it again. Offline projects, simulated and unlinked processors: always shown.
-var OL_WAIT_MS = 6000, OL_GRACE_MS = 15000, OL_RETRY_MS = 20000;
+var OL_WAIT_MS = 6000, OL_GRACE_MS = 15000, OL_RETRY_MS = 20000, OL_FIRST_MS = 90000;
 // a read that failed because the processor (or the helper) can't be reached; any other error is an answer of sorts
 function olDown(e) { e = String(e || ''); return !!e && (hwErrText(e) !== e || /did not answer|not answering|no NovaStar USB|could not open|no such device/i.test(e)); }
 // when d's live reads last answered / last failed to reach it (ms, 0 = never)
@@ -321,6 +321,11 @@ function olAnswers(d) {
     if (!w || !w.done) return;
     if (w.err && olDown(w.err)) r.bad = Math.max(r.bad, w.done); else r.ok = Math.max(r.ok, w.done);
   });
+  // any other answer from it counts too (user, 2026-12-31: "when i open the app does it drop the H and then it takes a while
+  // to reacquire" — the H5 read its brightness 2 s after start, but its first detect of 402 cabinets took 26-33 s, and the
+  // 6 s wait had hidden it until then)
+  var any = d.hw && typeof DRV !== 'undefined' && DRV.okAt ? DRV.okAt[d.hw.host + ':' + d.hw.port] || 0 : 0;
+  if (any > r.ok) r.ok = any;
   return r;
 }
 // 'yes' | 'connecting' | 'no'. Moves on as answers come in; olConnTick logs each change once.
@@ -333,7 +338,10 @@ function olConn(d) {
     if (c.st === 'no' && (hw.found || []).some(function (x) { return x && olSame(d.hw, x); })) c.retry = now;
   }
   var to = function (st) { c.st = st; c.at = now; c.fail = 0; };
-  if (c.st === 'connecting') { if (a.ok >= c.t0) to('yes'); else if (a.bad >= c.t0 || now - c.t0 > OL_WAIT_MS) to('no'); }
+  // connecting: the first answer shows it; no answer at all within OL_WAIT_MS hides it, unless its first detect is still
+  // under way (a big wall takes half a minute), then up to OL_FIRST_MS
+  var busy = !!((hw.watch[d.id] || {}).inflight || (typeof hlt !== 'undefined' && (hlt.watch[d.id] || {}).inflight));
+  if (c.st === 'connecting') { if (a.ok >= c.t0) to('yes'); else if (a.bad >= c.t0 || now - c.t0 > (busy ? OL_FIRST_MS : OL_WAIT_MS)) to('no'); }
   else if (c.st === 'yes') {
     if (a.bad > a.ok) { if (!c.fail) c.fail = now; if (now - c.fail >= OL_GRACE_MS) to('no'); } else c.fail = 0;
   } else if (a.ok > c.at) to('yes');

@@ -206,6 +206,7 @@ svg .wire-end { fill: #0b0e14; stroke: #ffffff; pointer-events: none; }
 .hm-cable.pick { stroke: #fff; stroke-opacity: 1; stroke-width: 3px; vector-effect: non-scaling-stroke; }
 .hm-cab.sel > rect:first-of-type { stroke: #4da3ff; stroke-width: 3px; vector-effect: non-scaling-stroke; }   /* several picked (hltSelHtml) */
 .hs-tip { display: block; margin-top: 6px; }
+.mvr-found { margin: 6px 0 0; } .mvr-found code { word-break: break-all; font-size: calc(11px * var(--fs)); }
 .hm-zoom { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }   /* zoom on the cabinet map (hltZoom) */
 .hm-zoom .mini { min-width: 26px; }
 .hm-zpct { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; white-space: nowrap; }

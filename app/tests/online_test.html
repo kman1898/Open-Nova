@@ -74,6 +74,24 @@ function run(w, toasts, logs) {
     return Promise.all(list.map(function (x) { return Promise.all([w.hwDetect(x, true), w.hltPoll(x)]); })).then(function () { return wait(200); }).then(function () { w.olConnTick(); });
   }
   var A = project('Online two', 'online', [GOOD, BAD]), good = A.devs[0], bad = A.devs[1];
+  // at start (user, 2026-12-31: the H dropped on every start, back half a minute later): any answer from the processor
+  // shows it (a colour read 2 s in), and its first detect still running doesn't hide it after 6 s
+  (function () {
+    var c0 = w.ol.conn[good.id], ok0 = w.DRV.okAt[good.hw.host + ':' + good.hw.port], w0 = w.hw.watch[good.id], now = Date.now();
+    w.ol.conn[good.id] = { st: 'connecting', t0: now - 1000, at: now - 1000, key: good.hw.kind + '|' + good.hw.host + '|' + good.hw.port, told: '', fail: 0, retry: 0, found: w.hw.found };
+    w.hw.watch[good.id] = { inflight: true };
+    var s1 = w.olConn(good);
+    w.ol.conn[good.id].t0 = now - 20000;   // 20 s in, first detect still running, nothing answered yet
+    var s2 = w.olConn(good);
+    w.DRV.okAt[good.hw.host + ':' + good.hw.port] = Date.now();
+    var s3 = w.olConn(good);
+    t('start: connecting while its first detect runs (not hidden after 6 s); any answer from it (a colour read) shows it at once', function () {
+      return s1 === 'connecting' && s2 === 'connecting' && s3 === 'yes' || [s1, s2, s3].join(' / ');
+    });
+    if (c0) w.ol.conn[good.id] = c0; else delete w.ol.conn[good.id];
+    if (ok0) w.DRV.okAt[good.hw.host + ':' + good.hw.port] = ok0; else delete w.DRV.okAt[good.hw.host + ':' + good.hw.port];
+    if (w0) w.hw.watch[good.id] = w0; else delete w.hw.watch[good.id];
+  })();
   return poll(A.devs).then(function () {
     t('one answers, one times out: the answering one is connected, the other not (no 6 s wait after a failure)', function () {
       return w.olConn(good) === 'yes' && w.olConn(bad) === 'no' && w.olGone().length === 1 || w.olConn(good) + ' / ' + w.olConn(bad);

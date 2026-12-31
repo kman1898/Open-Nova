@@ -33,6 +33,7 @@ var DRV = {
   HELPER: location.protocol === 'file:' || !location.hostname ? 'http://127.0.0.1:8790' : location.origin,
   families: {},
   journal: [],
+  okAt: {},   // "host:port" -> when a processor last answered any call (app-online.js olAnswers: answering = connected)
   listeners: {},
   register: function (family, impl) { impl.family = family; DRV.families[family] = impl; },
   // The driver for processor d: its link decides (discovery found it as that kind), else its model.
@@ -58,7 +59,7 @@ var DRV = {
     if (a) { entry.act = a.id; body = logActBody(body); log('helper_call', { path: path, host: body && body.host, port: body && body.port }); }
     return fetch(DRV.HELPER + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
       .then(function (r) { return r.json(); })
-      .then(function (j) { entry.ok = j.ok !== false; entry.ms = Date.now() - t0; entry.error = j.error; DRV.note(entry); DRV.recWarn(j); if (j && j.internal) DRV.internal(j, path); return j; },
+      .then(function (j) { entry.ok = j.ok !== false; entry.ms = Date.now() - t0; entry.error = j.error; if (entry.ok && body && body.host && body.port != null) DRV.okAt[body.host + ':' + body.port] = Date.now(); DRV.note(entry); DRV.recWarn(j); if (j && j.internal) DRV.internal(j, path); return j; },
         function (e) { entry.ok = false; entry.ms = Date.now() - t0; entry.error = 'helper: ' + e.message; DRV.note(entry); throw e; });
   },
   note: function (entry) {

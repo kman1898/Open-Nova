@@ -336,6 +336,16 @@ function run(w, toasts, posts) {
             var keepH = w.olIsH; w.olIsH = function (x) { return !!x && x.id === h5.id; };
             w.setTab('health'); w.renderHealth.snap = null; d.getElementById('hmBody').dataset.key = ''; w.renderHealth();
             t('MVR tab: leaving it stops its stream', function () { return !w.mvr.big.on || 'still playing'; });
+            // Record now for the H web page takes in its MVR card too (user, 2026-12-31: "we should capture all of the web gui")
+            var kc = w.localStorage.getItem('opennova.mvr');
+            w.mvrSaveCfg({ host: '10.20.30.41', port: 8000, app: 'echo', streams: ['stream.live'], screen: 0, target: 0.6 });
+            var rh = w.vndWebHosts('10.20.30.40');
+            w.mvrSaveCfg({ host: '10.20.30.40', port: 8000, app: 'echo', streams: ['stream.live'], screen: 0, target: 0.6 });
+            var rh2 = w.vndWebHosts('10.20.30.40');
+            if (kc == null) w.localStorage.removeItem('opennova.mvr'); else w.localStorage.setItem('opennova.mvr', kc);
+            t('H web page ▸ Record now: the H and its MVR card (MVR ▸ Setup), each once', function () {
+              return rh.join(',') === '10.20.30.40,10.20.30.41' && rh2.join(',') === '10.20.30.40' || rh.join(',') + ' / ' + rh2.join(',');
+            });
             var lb = d.querySelector('#hmBody [data-hmlive]');
             if (lb) lb.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
             var lay = d.getElementById('hmLive'), lr = lay.getBoundingClientRect(), sc = d.querySelector('#hmBody .hm-screen.live'), sv = sc && sc.querySelector('.hm-svg').getBoundingClientRect();

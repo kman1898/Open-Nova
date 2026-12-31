@@ -63,6 +63,8 @@ Endpoints
                             page (Origin = http://<Host>) and only with a JSON body. While the helper isn't running, this
                             server answers the alpha's state and Help > Report a problem itself (../tools/alpha.py: the
                             report says the helper's part is missing; Show in folder and the download too).
+  GET  /api/mvr/find?h=&mvr=&app=&stream=   where an H's MVR stream is: the usual ports on both, and the addresses the H's web
+                            page builds (read-only) -> {"ok","found":[url],"tried":[{"url","result"}],"hints":[text]}
   GET  /api/mvr/flv?host=&port=&app=&stream=[&probe=1]   an H MVR card's HTTP-FLV stream passed on as it comes (a card
                             on the local network only; probe=1: does it answer -> {"ok"} / {"ok": false, "error"})
 
@@ -98,7 +100,17 @@ HELPER_TIMEOUT = 15 * 60          # a Save waits for the receiving cards (up to 
 LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # the helper on 127.0.0.1: never through a (system) proxy
 HELPER_RX = re.compile(r'^api/(hw|unico|coex|rcv)/')
 MVR_NAME = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
+MVR_APP = re.compile(r'^[A-Za-z0-9_.-]{1,64}(/[A-Za-z0-9_.-]{1,64}){0,3}$')   # app, or a path before it (a proxy on the H)
 MVR_LOOPBACK = os.environ.get('OPENNOVA_TEST_MVR_LOOPBACK') == '1'   # tests only (tools/test_mvr_relay.py): a stand-in card on this computer
+
+
+def mvr_ip(v):
+    """A literal IP on the local network (private / link-local, not this computer), or ValueError."""
+    import ipaddress
+    try: ip = ipaddress.ip_address(v)
+    except ValueError: raise ValueError('the MVR card\u2019s address must be an IP (MVR tab \u25b8 Setup)')
+    if (ip.is_loopback and not MVR_LOOPBACK) or not (ip.is_private or ip.is_link_local or ip.is_loopback): raise ValueError('the MVR card must be on the local network (%s isn\u2019t)' % ip)
+    return str(ip)
 
 
 def mvr_target(q):
@@ -113,7 +125,7 @@ def mvr_target(q):
     except ValueError: port = 0
     if not 0 < port < 65536: raise ValueError('bad port')
     app, stream = one('app', 'echo'), one('stream')
-    if not MVR_NAME.match(app) or not MVR_NAME.match(stream) or '..' in app + stream: raise ValueError('bad app / stream name')
+    if not MVR_APP.match(app) or not MVR_NAME.match(stream) or '..' in app + stream: raise ValueError('bad app / stream name')
     return str(ip), port, '/%s/%s.flv' % (app, stream)
 TS_RX = re.compile(r'^\{\s*"timestamp"\s*:\s*"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})"')
 ID_RX = re.compile(r'^[a-z0-9]{1,32}$')
@@ -478,6 +490,7 @@ class Handler(BaseHTTPRequestHandler):
             m = self.command
             if HELPER_RX.match(rel): return self.helper(rel)
             if rel == 'api/mvr/flv' and m == 'GET': return self.mvr(parse_qs(u.query))
+            if rel == 'api/mvr/find' and m == 'GET': return self.mvr_find(parse_qs(u.query))
             if rel == 'api/log' and m == 'POST': return self.client_log()
             if rel == 'api/logs' and m == 'GET': return self.logs(parse_qs(u.query))
             if rel == 'api/logs' and m == 'DELETE':
@@ -579,6 +592,66 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             c.close()
             S.log('mvr_relay', {'event': 'closed', 'card': where, 'path': path, 'bytes': n, 's': round(time.time() - t0, 1), 'why': why})
+
+    def mvr_find(self, q):
+        """GET /api/mvr/find?h=<the H>&mvr=<its MVR card>&app=&stream=: where the MVR stream is (user, 2026-12-31: the H's own
+        Multiviewer page plays it while <card>:8000 refused the relay). Asks for <app>/<stream>.flv on both addresses and the
+        usual ports, and reads the H's web page and its scripts for the stream addresses they build. Read-only; local network
+        only. -> {"ok", "tried": [{"url", "result"}], "found": [url], "hints": [text]}"""
+        import http.client
+        S = self.S
+        origin = self.headers.get('Origin')
+        if origin and origin != 'http://' + (self.headers.get('Host') or ''): return self.json_reply(403, {'ok': False, 'error': 'refused: not the app\'s own page'})
+        one = lambda k, d='': (q.get(k) or [d])[0].strip()
+        hosts = []
+        for k in ('mvr', 'h'):
+            try: hosts.append(mvr_ip(one(k)))
+            except ValueError: pass
+        app, stream = one('app', 'echo'), one('stream', 'stream.live')
+        if not hosts or not MVR_APP.match(app) or not MVR_NAME.match(stream): return self.json_reply(400, {'ok': False, 'error': 'no address to look at'})
+        hosts = list(dict.fromkeys(hosts))
+        tried, found, lock = [], [], threading.Lock()
+        def ask(host, port, path):
+            url = 'http://%s:%d%s' % (host, port, path)
+            try:
+                c = http.client.HTTPConnection(host, port, timeout=1.5); c.request('GET', path, headers={'User-Agent': 'Open Nova'}); r = c.getresponse()
+                res = 'HTTP %d %s' % (r.status, r.getheader('Content-Type') or ''); ok = r.status == 200 and 'flv' in (r.getheader('Content-Type') or '').lower() or (r.status == 200 and r.read(3) == b'FLV')
+                c.close()
+            except (OSError, http.client.HTTPException) as e:
+                res, ok = type(e).__name__ + (': ' + str(e) if str(e) else ''), False
+            with lock:
+                tried.append({'url': url, 'result': res})
+                if ok: found.append(url)
+        jobs = []
+        for host in hosts:
+            extra = [int(x) for x in one('ports').split(',') if x.strip().isdigit() and 0 < int(x) < 65536][:4]   # more ports to try (tests)
+            for port in list(dict.fromkeys([8000, 80, 8080, 8001, 8088, 8888, 1985, 9000] + extra)):
+                for pre in ('', '/mvr', '/zlm', '/live'):
+                    if pre and port not in (80, 8080): continue
+                    jobs.append(threading.Thread(target=ask, args=(host, port, '%s/%s/%s.flv' % (pre, app, stream)), daemon=True))
+        for t in jobs: t.start()
+        for t in jobs: t.join(6)
+        hints = []
+        try: h = mvr_ip(one('h'))
+        except ValueError: h = None
+        if h:   # the H's own web page: the stream addresses its scripts build
+            def get(path, cap):
+                try:
+                    c = http.client.HTTPConnection(h, int(one('webport', '80')) if one('webport', '80').isdigit() else 80, timeout=3); c.request('GET', path, headers={'User-Agent': 'Open Nova'}); r = c.getresponse()
+                    b = r.read(cap) if r.status == 200 else b''; c.close(); return b.decode('utf-8', 'replace')
+                except (OSError, http.client.HTTPException): return ''
+            page = get('/', 1 << 20)
+            srcs = list(dict.fromkeys(re.findall(r'src=["\']([^"\']+\.js)["\']', page)))[:8]
+            rx = re.compile(r'.{0,90}(?:\.flv|stream\.live|stream0|:8000|ws://|wss://|zlmediakit|/index/api/|getMediaList|echo/).{0,90}', re.I)
+            seen = set()
+            for src in [None] + srcs:
+                text = page if src is None else get(src if src.startswith('/') else '/' + src.lstrip('./'), 16 << 20)
+                for m in rx.finditer(text):
+                    t = m.group(0).strip()
+                    if t not in seen and len(hints) < 40: seen.add(t); hints.append(('(page) ' if src is None else src.split('/')[-1] + ': ') + t)
+        tried.sort(key=lambda x: x['url'])
+        S.log('mvr_find', {'hosts': hosts, 'found': found, 'tried': ['%s %s' % (x['url'], x['result']) for x in tried][:60], 'hints': hints[:40], 'ip': self.ip()})
+        return self.json_reply(200, {'ok': True, 'found': found, 'tried': tried, 'hints': hints})
 
     # ---------------------------------------------------------------- hardware helper pass-through
     def helper(self, rel):

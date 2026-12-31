@@ -25,7 +25,7 @@
 //     (Windows asks once per session). The relay is the expert option under Advanced.
 // Owns: vnd, VND_FAM, vndPost, vndKb, vndOpen, vndClose, vndLoad, vndRender, vndSteps, vndImport, vndCapture,
 // vndRelay, vndPoll, vndBindDlg, bindVendor, vndUsbSec, vndUsb, vndUsbWait, vndAuto, vndAutoPoll, vndAutoHtml, vndAutoShow, vndAutoGo,
-// vndNet, vndNetGo, vndWeb, vndWebHs, vndWebHost, vndWebOpen, vndWebHtml, vndWebGo, vndWebSeen.
+// vndNet, vndNetGo, vndWeb, vndWebHs, vndWebHost, vndWebHosts, vndWebOpen, vndWebHtml, vndWebGo, vndWebSeen.
 // Depends on: app-core ($, esc, toast), app-log (log), drv-core (DRV), app-rcvguard (rcvB64), app-shell (setTab),
 // app-diag (dgOpen), app-hardware (hw), app-devices (devPick), all at run time. Builds its own dialog (#vndDlg) on first open.
 // Classic script, not an ES module (see app-core.js); every top-level name is a shared global.
@@ -316,6 +316,15 @@ function vndWebHost() {
   var hs = vndWebHs().map(function (d) { return String(d.hw.host); });
   return hs.indexOf(vndWeb.host) >= 0 ? vndWeb.host : hs[0] || '';
 }
+// What Record now records for the H web page (user, 2026-12-31: "we should capture all of the web gui"): the H, and its MVR
+// card (MVR tab ▸ Setup, and any found on the network as one: app-online.js olTarget nonLed), whose stream the page's
+// Multiviewer plays straight from the card (it was missing from a recording of the H alone).
+function vndWebHosts(host) {
+  var out = [host], priv = function (ip) { return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)\d+\.\d+(\.\d+)?$/.test(String(ip || '')); };
+  if (typeof mvrCfg === 'function') { var mh = mvrCfg().host; if (priv(mh)) out.push(mh); }
+  ((typeof hw !== 'undefined' && hw.found) || []).forEach(function (x) { if (x && x.ip && typeof olTarget === 'function' && olTarget(x).nonLed && priv(x.ip)) out.push(String(x.ip)); });
+  return out.filter(function (x, i) { return x && out.indexOf(x) === i; }).slice(0, 6);
+}
 function vndWebOpen(d) { vndWeb.host = d && d.hw ? String(d.hw.host) : ''; vnd.open.web = true; vndOpen(); }
 function vndWebHtml(sec) {
   var hs = vndWebHs(); if (!hs.length) return '';
@@ -326,7 +335,7 @@ function vndWebHtml(sec) {
   return sec('web', 'H web page', sum,
     '<div class="vnd-row">' + (hs.length > 1 ? '<select id="vndWebSel" title="Which H">' + hs.map(function (d) { return '<option value="' + esc(d.hw.host) + '"' + (d.hw.host === host ? ' selected' : '') + '>' + esc(d.name + ' · ' + d.hw.host) + '</option>'; }).join('') + '</select>' : '') +
     (on ? '<button type="button" class="primary" data-vweb="stop">Stop recording</button>' :
-      '<button type="button" class="primary" data-vweb="record"' + (vndWeb.busy === 'record' ? ' disabled' : '') + ' title="Records everything to and from ' + esc(host) + ' while you use its web page in a browser on this computer. Open Nova only listens. ' + (vnd.det && vnd.det.platform === 'darwin' ? 'macOS asks for your password.' : 'Windows asks for permission.') + '">Record now</button>') +
+      '<button type="button" class="primary" data-vweb="record"' + (vndWeb.busy === 'record' ? ' disabled' : '') + ' title="Records everything to and from ' + esc(vndWebHosts(host).join(', ')) + ' (the H' + (vndWebHosts(host).length > 1 ? ' and its MVR card: its Multiviewer picture makes the recording big, a minute of it is enough' : '') + ') while you use its web page in a browser on this computer. Open Nova only listens. ' + (vnd.det && vnd.det.platform === 'darwin' ? 'macOS asks for your password.' : 'Windows asks for permission.') + '">Record now</button>') +
     '<a class="btn" href="http://' + esc(host) + '/" target="_blank" rel="noopener" data-vweb="page" title="The H’s own web page, in a new tab">Open web page</a>' +
     (rl ? '<button type="button" data-vweb="relaystop" title="' + esc(rl.url) + '">Stop relay</button><a class="btn" href="' + esc(rl.url) + '" target="_blank" rel="noopener">Open through relay</a>' :
       '<button type="button" data-vweb="relay" title="Without the recorder: opens the same page at an address on this computer and records it on the way. Use this if Record now doesn’t start.">Use the relay</button>') +
@@ -348,7 +357,9 @@ function vndWebGo(what) {
   if (what === 'page') return;                                   // the link itself opens it
   if (what === 'record' || what === 'stop') {
     vndWeb.busy = 'record'; vndRender();
-    return vndPost('net-record', { on: what === 'record', hosts: what === 'record' ? [host] : [] }).then(function (a) {
+    var hosts = what === 'record' ? vndWebHosts(host) : [];
+    if (what === 'record') log('h_web_record', { hosts: hosts });
+    return vndPost('net-record', { on: what === 'record', hosts: hosts }).then(function (a) {
       vndWeb.busy = ''; if (!a.ok && a.error) toast(a.error);
       vndNet.st = a; vndNet.key = a.state; vndAutoShow(); vndRender();
       if (what === 'stop') setTimeout(vndWebSeen, 6000);          // saved and decoded by then

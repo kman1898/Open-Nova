@@ -29,11 +29,17 @@ FLV = b'FLV\x01\x01\x00\x00\x00\x09\x00\x00\x00\x00' + bytes(range(256)) * 40
 seen = []
 
 
+PAGE = b'<html><script src="./js/app.123.js"></script></html>'
+APPJS = b'var a=1;function mvr(h){return "ws://"+h+":8000/echo/"+s+".flv"}var z=2;'
+
+
 class Card(BaseHTTPRequestHandler):   # a stand-in ZLMediaKit: /echo/stream.live.flv streams, chunked; anything else 404
     protocol_version = 'HTTP/1.1'
     def log_message(self, *a): pass
     def do_GET(self):
         seen.append(self.path)
+        if self.path in ('/', '/js/app.123.js'):   # and a stand-in H web page, for Find the stream
+            b = PAGE if self.path == '/' else APPJS; self.send_response(200); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b); return
         if self.path != '/echo/stream.live.flv':
             b = b'resource not found'; self.send_response(404); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b); return
         self.send_response(200); self.send_header('Content-Type', 'video/x-flv'); self.send_header('Transfer-Encoding', 'chunked'); self.end_headers()
@@ -93,6 +99,13 @@ try:
     for host in ('8.8.8.8', 'example.com'):
         st, h, b = get(base, 'api/mvr/flv?probe=1&host=%s&port=80&app=echo&stream=stream.live' % host)
         ok(not json.loads(b)['ok'], 'only a card on the local network: %s refused' % host, b[:120])
+    st, h, b = get(base, 'api/mvr/find?mvr=127.0.0.1&h=127.0.0.1&app=echo&stream=stream.live&ports=%d&webport=%d' % (cport, cport))
+    j = json.loads(b)
+    ok(j['ok'] and j['found'] == ['http://127.0.0.1:%d/echo/stream.live.flv' % cport] and any('Connection' in x['result'] or 'Error' in x['result'] or 'HTTP' in x['result'] for x in j['tried']),
+       'Find the stream: tries the usual ports and finds the one that streams', j.get('found'), len(j.get('tried', [])))
+    ok(any(':8000/echo/' in x and 'app.123.js' in x for x in j['hints']), 'Find the stream: reads the H web page’s scripts for the stream address they build', j.get('hints'))
+    st, h, b = get(base, 'api/mvr/find?mvr=8.8.8.8&h=example.com&app=echo&stream=stream.live')
+    ok(st == 400, 'Find the stream: nothing off the local network', st)
 finally:
     p.kill(); p.wait()
 p, base = start(False)
@@ -101,7 +114,7 @@ try:
     ok(not json.loads(b)['ok'], 'outside the test this computer itself is refused (not a proxy to local services)', b[:120])
 finally:
     p.kill(); p.wait()
-ok(seen.count('/echo/stream.live.flv') == 2 and '/echo/nope.live.flv' in seen, 'the card was only asked for what the page asked', seen)
+ok(seen.count('/echo/stream.live.flv') == 3 and '/echo/nope.live.flv' in seen, 'the card was only asked for what the page asked', seen)
 card.shutdown()
 print('All passed' if not fails else '%d FAILED' % len(fails))
 sys.exit(1 if fails else 0)
