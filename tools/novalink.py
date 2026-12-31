@@ -1930,7 +1930,12 @@ def _detect(link, cards, log, probe_timeout, max_cards, known, key=None, end_bud
             except LinkError:
                 if not bk: raise
         if not bk: raise LinkError('no backup')
-        return rt.read(link, bk[0], bk[1], i, addr, ln, timeout=timeout), 'backup'
+        try: return rt.read(link, bk[0], bk[1], i, addr, ln, timeout=timeout), 'backup'
+        except NoCard: raise
+        except LinkError:
+            # once more: an H5 drops a read now and then (2026-12-29), and one drop at the switch to the backup port cut a
+            # split chain at its break (P6: 42 cabinets, then 29, then 42 again; user, 2026-12-30: "nothing showing")
+            return rt.read(link, bk[0], bk[1], i, addr, ln, timeout=rt.cap), 'backup'
     total_ports, done_ports = sum(int(c['ports']) for c in cards), 0
     for c in cards:
         dst, nports = c['dst'], c['ports']
@@ -1943,9 +1948,12 @@ def _detect(link, cards, log, probe_timeout, max_cards, known, key=None, end_bud
         for p in sorted(walk):
             prog('Finding cabinets', done_ports - int(nports) + p, total_ports)
             prev = known.get('%d:%d' % (dst, p))
+            want = int((expect or {}).get('%d:%d' % (dst, p)) or 0)
             # the quick check (last card + end probe, on the primary only) also for a port with a backup pair, as long as its last
-            # chain had no cabinet fed from the backup; a port in a break is walked again every time
+            # chain had no cabinet fed from the backup and holds all the layout has there; a port in a break, or one cut short
+            # of the layout (a check without the backup pairs, while the processor was added again, 2026-12-30), is walked again
             whole = (dst, p) not in backup_of or not any(isinstance(c, dict) and c.get('via') == 'backup' for c in prev or [])
+            if (dst, p) in backup_of and prev is not None and want > len(prev): whole = False
             if prev is not None and whole and port_unchanged(rt, link, dst, p, prev, '%d:%d' % (dst, p) in probe_now):
                 ports[p] = prev; continue
             chain, last, via = [], None, (None if p in lp else 'backup')
@@ -1968,11 +1976,18 @@ def _detect(link, cards, log, probe_timeout, max_cards, known, key=None, end_bud
                     except LinkError: pass
                 elif chain: name = chain[-1]['name']
                 chain.append({'w': w, 'h': h, 'name': name, 'via': side}); last = (w, h)
-            bk, want = backup_of.get((dst, p)), int((expect or {}).get('%d:%d' % (dst, p)) or 0)
+            bk = backup_of.get((dst, p))
             if bk and chain and via != 'backup' and len(chain) < min(want, max_cards):   # a break: the rest may number from the backup end
                 for j, w, h in _backup_tail(lambda j: rt.read(link, bk[0], bk[1], j, 0x02000000, 32, timeout=probe_timeout if j == 0 else None),
                                             max_cards - (want - len(chain)), max_cards, log, 'sending card %d port %d' % (dst + 1, p + 1)):
                     chain.append({'w': w, 'h': h, 'name': chain[-1]['name'] if (w, h) == (chain[-1]['w'], chain[-1]['h']) else '', 'via': 'backup', 'bi': j})
+            # the backup-fed cabinets the last check found, kept when this walk lost them (one dropped read): health still asks
+            # them (dark if they really are gone), and the next check walks the port again. Kept once only: lost twice = gone.
+            if bk and prev and len(chain) < len(prev) and all(isinstance(c, dict) for c in prev):
+                rest = prev[len(chain):]
+                if any(c.get('via') == 'backup' for c in rest) and not any(c.get('kept') for c in rest):
+                    chain = chain + [dict(c, kept=True) for c in rest]
+                    log('sending card %d port %d: %d backup-fed card(s) not found this time, kept from the last check' % (dst + 1, p + 1, len(rest)))
             ports[p] = chain
             log('sending card %d port %d: %d cards%s' % (dst + 1, p + 1, len(chain), (' %dx%d' % (chain[0]['w'], chain[0]['h'])) if chain else ''))
         out.append({'dst': dst, 'ports': ports, 'linked': lp})

@@ -461,6 +461,8 @@
 :root[data-look="pro"] .dv-ptbl th { background: var(--lk-th-bg); }
 @media (max-width: 900px) { :root[data-look="pro"] .hm-svg { height: auto; } }
 :root[data-look] .hm-cab.pick > rect:first-of-type { stroke: var(--ink, #fff); stroke-width: 3px; vector-effect: non-scaling-stroke; }   /* the picked cabinet (hltMapPick), over the look's own outlines */
+:root[data-look] .hm-cab.sel > rect:first-of-type { stroke: #4da3ff; stroke-width: 3px; vector-effect: non-scaling-stroke; }   /* several picked (hltSelHtml) */
+:root[data-look] .hm-cab.run > rect:first-of-type { stroke: var(--ink, #fff); }   /* a picked port's run */
 :root[data-look="pro"] .hm-card > .hm-body { flex: 1 0 calc(100% - 24px); }
 :root[data-look="pro"] .hm-body > .hm-screens { flex: 1 1 480px; }
 :root[data-look="pro"] .hm-body { gap: 10px; }

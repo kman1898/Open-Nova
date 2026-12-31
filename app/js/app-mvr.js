@@ -6,7 +6,7 @@
 //     output from the mvr").
 // The browser plays a stream straight from the MVR card (Open Nova's helper isn't in the way): WebRTC first where the card
 // allows it (ZLMediaKit /index/api/webrtc, sub-second, every browser), else WS-FLV with flv.js (app/vendor/flv.min.js,
-// Apache-2.0, loaded only when needed; not Safari), else native HLS (Safari / iPhone). flv.js plays a cached GOP at 1x and
+// Apache-2.0, loaded only when needed; Safari on a Mac too), else native HLS (iPhone). flv.js plays a cached GOP at 1x and
 // stays that far behind, so a latency chaser seeks to the live edge and nudges the rate (about 1.1x). A player runs only
 // while its view is shown. Settings (MVR card address, port, app, stream names, which one is the screen output, target lag)
 // are kept per browser: they belong to the site, not the project. Read-only: it only receives video.
@@ -123,10 +123,11 @@ function mvrPlayer(name, video, status) {
       });
     };
     var tryFlv = function () {
-      if (mvrSafari()) return Promise.reject(new Error('Safari plays HLS instead'));
+      // Safari on a Mac plays it too (Media Source; user, 2026-12-30: alpha.28 skipped it there, and nothing else answered); only
+      // a browser without Media Source (iPhone) goes on to HLS
       return mvrFlvLib().then(function (flvjs) {
         if (!alive()) return;
-        if (!flvjs.isSupported()) throw new Error('this browser can’t play FLV');
+        if (!flvjs.isSupported()) throw new Error('this browser can’t play FLV' + (mvrSafari() ? ' (no Media Source: HLS next)' : ''));
         say('wait', 'WS-FLV…');
         var f = p.flv = flvjs.createPlayer({ type: 'flv', isLive: true, hasAudio: false, url: u.ws },
           { enableWorker: false, enableStashBuffer: false, stashInitialSize: 128, lazyLoad: false, autoCleanupSourceBuffer: true,

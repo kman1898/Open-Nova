@@ -237,6 +237,58 @@ function run(w, toasts, posts) {
             return !!btn && !!x && !!x.readOne && /just now on its own/.test(box.textContent) || 'button ' + !!btn + ', key ' + key + ', read ' + !!(x && x.readOne) + ': ' + (box && box.textContent.slice(0, 160));
           });
           w.hlt.mapPick = null; w.hltMapPick();
+          // port numbers on the map and the port panel (user, 2026-12-30: "click the port and it show me the name of the primary
+          // and where it is supposed to be"): a backup pair on the H5's port 1 → 17
+          var keepBk = w.P.backup, hc = w.cardsOfDevice(h5)[0], run = (w.hwPortCells()[hc + ':0'] || []).length;
+          w.P.backup = { mode: 'port', pairs: [{ ms: hc, mp: 0, bs: hc, bp: 16 }], cards: [] }; w.commit();
+          d.getElementById('hmBody').dataset.key = ''; w.renderHealth();
+          var tagP = d.querySelector('#hmBody .hm-port[data-port="' + hc + ':0"][data-role="primary"]'), tagB = d.querySelector('#hmBody .hm-port[data-port="' + hc + ':16"][data-role="backup"]');
+          var nTags = d.querySelectorAll('#hmBody .hm-port[data-role="primary"]').length, nRuns = Object.keys(w.hwPortCells()).length;
+          if (tagP) tagP.querySelector('rect').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+          var p1 = { pick: w.hlt.mapPick, run: d.querySelectorAll('#hmBody .hm-cab.run').length, txt: d.getElementById('hmPick').textContent };
+          if (tagB) tagB.querySelector('rect').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+          var p2 = { pick: w.hlt.mapPick, run: d.querySelectorAll('#hmBody .hm-cab.run').length, txt: d.getElementById('hmPick').textContent };
+          if (tagB) d.querySelector('#hmBody .hm-port[data-port="' + hc + ':16"] rect').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+          var p3 = { pick: w.hlt.mapPick, dim: !!d.querySelector('#hmBody .hm-svg.has-run') };
+          t('Monitor map: a port number where each cable goes in (the backup’s at the chain’s end); click one: its primary, its backup, where each cable goes in, its run lit', function () {
+            var bad = [], P1 = w.portLabel(hc, 0), P17 = w.portLabel(hc, 16);
+            if (!tagP || !tagB) bad.push('tags ' + !!tagP + ' ' + !!tagB);
+            if (nTags !== nRuns) bad.push(nTags + ' port tags for ' + nRuns + ' runs');
+            if (p1.pick !== 'port:' + hc + ':0' || p1.run !== run) bad.push('primary pick ' + p1.pick + ' lit ' + p1.run + '/' + run);
+            if (p1.txt.indexOf(P1 + ' · primary') < 0 || p1.txt.indexOf('Backup' + P17) < 0 || !/cabinet 1: column 1, row 1/.test(p1.txt) || p1.txt.indexOf('cabinet ' + run + ' (the end)') < 0) bad.push('primary panel "' + p1.txt.slice(0, 220) + '"');
+            if (p2.pick !== 'port:' + hc + ':16' || p2.run !== run || p2.txt.indexOf(P17 + ' · backup') < 0 || p2.txt.indexOf('Primary' + P1) < 0) bad.push('backup panel ' + p2.pick + ' lit ' + p2.run + ' "' + p2.txt.slice(0, 160) + '"');
+            if (p3.pick || p3.dim) bad.push('second click kept it');
+            return bad.length ? bad.join('; ') : true;
+          });
+          w.P.backup = keepBk; w.commit(); w.hlt.mapPick = null; d.getElementById('hmBody').dataset.key = ''; w.renderHealth();
+          // several cabinets at once (user, 2026-12-30: "multi select and read those selected"): Shift-click adds, again drops;
+          // Shift-click a port number: its whole run; Read all reads them one after the other
+          var cabs = Array.prototype.slice.call(d.querySelectorAll('#hmBody .hm-cab[data-cab]')).filter(function (g) { return !/:-1$/.test(g.dataset.cab); });
+          var shift = function (g) { g.querySelector('rect').dispatchEvent(new w.MouseEvent('click', { bubbles: true, shiftKey: true })); };
+          cabs[0].querySelector('rect').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+          shift(cabs[1]); shift(cabs[2]);
+          var s1 = { pick: w.hlt.mapPick, n: w.hlt.sel.length, out: d.querySelectorAll('#hmBody .hm-cab.sel').length, txt: d.getElementById('hmPick').textContent };
+          shift(cabs[2]);
+          var s2 = w.hlt.sel.length, keys2 = w.hlt.sel.slice();
+          var rb = d.querySelector('#hmPick [data-selread]'); if (rb) rb.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+          return wait(1500).then(function () {
+            var s3 = { run: w.hlt.selRun, txt: d.getElementById('hmPick').textContent };
+            var read = keys2.filter(function (k) { var sp = k.split(':').map(Number), dv = w.deviceOfCard(sp[0]); var x = w.hlt.by[dv.id].cabinets.filter(function (c) { return c.card === sp[0] && c.port === sp[1] && c.index === sp[2]; })[0]; return x && x.readOne; }).length;
+            var tg = d.querySelector('#hmBody .hm-port[data-role="primary"]'), rk = tg && tg.dataset.port, rl = (w.hwPortCells()[rk] || []).length;
+            if (tg) tg.querySelector('rect').dispatchEvent(new w.MouseEvent('click', { bubbles: true, shiftKey: true }));
+            var s4 = w.hlt.sel.length;
+            t('Monitor map: Shift-click selects several cabinets (again drops one), Shift-click a port number adds its run, Read all reads each one', function () {
+              var bad = [];
+              if (s1.pick !== 'sel' || s1.n !== 3 || s1.out !== 3 || s1.txt.indexOf('3 cabinets selected') < 0) bad.push('select ' + JSON.stringify(s1).slice(0, 200));
+              if (s2 !== 2) bad.push('drop: ' + s2 + ' left');
+              if (!rb) bad.push('no Read button');
+              if (!s3.run || !s3.run.done || s3.run.ok !== 2 || read !== 2 || !/2 read/.test(s3.txt)) bad.push('read ' + JSON.stringify(s3.run) + ' readOne ' + read + ' "' + s3.txt.slice(-120) + '"');
+              if (s4 !== 2 + rl - keys2.filter(function (k) { return k.indexOf(rk + ':') === 0; }).length) bad.push('port run: ' + s4 + ' selected (run ' + rl + ')');
+              return bad.length ? bad.join('; ') : true;
+            });
+            var cl = d.querySelector('#hmPick [data-selclear]'); if (cl) cl.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+            t('Monitor map: ✕ clears the selection', function () { return !w.hlt.sel.length && !w.hlt.mapPick && !d.querySelector('#hmBody .hm-cab.sel') || w.hlt.sel.length + ' ' + w.hlt.mapPick; });
+          }).then(function () { return wait(10); }).then(function () {
           // the H's MVR streams (app-mvr.js): with no MVR card there, every transport is tried, the reasons shown, and it waits to retry
           var keepCfg = null; try { keepCfg = w.localStorage.getItem('opennova.mvr'); } catch (e) { keepCfg = null; }
           w.mvrSaveCfg({ host: '127.0.0.1', port: 9, app: 'echo', streams: ['stream.live', 'stream0.live'], screen: 0, target: 0.6 });
@@ -271,6 +323,7 @@ function run(w, toasts, posts) {
             try { if (keepCfg == null) w.localStorage.removeItem('opennova.mvr'); else w.localStorage.setItem('opennova.mvr', keepCfg); } catch (e) { /* none */ }
             // ---------------------------------------------------------------- Screen settings, presets, schedules, backup, service, info
             return Promise.all([w.DRV.of(pro).screenSet(pro, 'gamut', 'dcip3'), w.DRV.of(h5).screenSet(h5, 'gamut', 'dcip3'), w.DRV.of(pro).readColor(pro)]);
+          });
           });
         });
       });

@@ -150,6 +150,33 @@ ok(one['side'] == 'primary' and 'backupIndex' not in one, 'Read now: a cabinet o
 one = novalink.read_cabinet(lk5, 0, 1, 30, 24, [0, 3], logs.append, 0.3)
 ok(one['dark'] and one['side'] == 'none', 'Read now: a cabinet nobody answers for is dark, not an error')
 ok('/api/hw/read-cabinet' in alpha.READ if 'alpha' in dir() else __import__('alpha').READ.__contains__('/api/hw/read-cabinet'), 'Read now passes the read-only gate (it only reads)')
+# ------------------------------------------------------------------ 2026-12-30 later: split chains blank while on backup
+# P6 showed 29 of 42 cabinets: a check made while the H5 was added again (no backup pairs in the project yet) cut it at the
+# break, and the quick check kept it so; a dropped read at the switch to the backup port did the same now and then.
+cut = [dict(c, via='primary') for c in p1[:6]]
+del seen5[:]
+rw = novalink.detect(lk5, [{'dst': 0, 'ports': 4}], logs.append, 0.3, pairs=pairs, known={'0:0': p0, '0:1': cut}, expect={'0:0': 14, '0:1': 24}, key='cut-test')
+ok(len(rw[0]["ports"][1]) == 24, 'live detect: a paired port cut short of the layout (a check without the pairs) is walked again and gets its backup-fed cabinets back', len(rw[0]["ports"][1]))
+drop = {'n': 0, 'silent': False}
+def flaky(dst, dev, port, card, addr, n):
+    if dev == 1 and port == 3:
+        if drop['silent']: return None                                  # the backup side stops answering at all
+        if addr == 0x02000000 and card == 6 and drop['n'] == 0: drop['n'] = 1; return None     # the first read at the switch is dropped
+    return split(dst, dev, port, card, addr, n)
+seen7 = []
+srv7 = tg_server(flaky, seen7); h7, pt7 = srv7.getsockname(); lk7 = novalink.TcpLink(h7, pt7, 2.0)
+fl = novalink.detect(lk7, [{'dst': 0, 'ports': 4}], logs.append, 0.3, pairs=pairs, expect={'0:0': 14, '0:1': 24})
+ok(drop['n'] == 1 and len(fl[0]['ports'][1]) == 24, 'detect: one dropped read at the switch to the backup port is asked again (the chain isn’t cut at its break)', len(fl[0]['ports'][1]))
+drop['silent'] = True; logs7 = []
+k1 = novalink.detect(lk7, [{'dst': 0, 'ports': 4}], logs7.append, 0.3, pairs=pairs, known={'0:0': fl[0]['ports'][0], '0:1': fl[0]['ports'][1]}, expect={'0:0': 14, '0:1': 24}, key='kept-test')
+c1 = k1[0]['ports'][1]
+ok(len(c1) == 24 and sum(1 for c in c1 if c.get('kept')) == 18 and any('kept from the last check' in m for m in logs7),
+   'live detect: backup-fed cabinets it lost this time are kept from the last check (health still asks them)', (len(c1), sum(1 for c in c1 if c.get('kept'))))
+k2 = novalink.detect(lk7, [{'dst': 0, 'ports': 4}], logs7.append, 0.3, pairs=pairs, known={'0:0': fl[0]['ports'][0], '0:1': c1}, expect={'0:0': 14, '0:1': 24}, key='kept-test')
+ok(len(k2[0]['ports'][1]) == 6, '… once only: lost twice in a row, they are gone from the chain', len(k2[0]['ports'][1]))
+hk = novalink.health(lk7, [{'dst': 0, 'ports': 4}], pairs, {'0:1': c1}, logs7.append, 0.3)
+ok(sum(1 for c in hk['cabinets'] if c['dark']) == 18, 'health: kept cabinets that really stopped answering show dark (not left blank)', [(c['side'], c['dark']) for c in hk['cabinets']][:10], len(hk['cabinets']))
+lk7.close(); srv7.close()
 # ------------------------------------------------------------------ efficiency (review of 2026-12-30)
 def ring(dst, dev, port, card, addr, n):   # a whole ring: port 0 has 8 cabinets, its backup port 2 the same far end
     if dev == 0 and addr == 0x02000000: b = bytearray(n); b[31] = 0x0F; return 0, bytes(b)

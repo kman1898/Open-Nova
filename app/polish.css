@@ -192,6 +192,23 @@ svg .wire-end { fill: #0b0e14; stroke: #ffffff; pointer-events: none; }
 @media (max-width: 900px) { .hm-body { flex-direction: column; align-items: stretch; } .hm-side { flex: none; max-width: none; } }
 .hm-cab:hover rect:first-of-type { stroke: #fff; }
 .hm-break { cursor: default; }
+/* port numbers on the map (hltPortTag): where each cable goes in; click for the port (hltPortHtml) */
+.hm-port { cursor: pointer; }
+.hm-port rect { fill: rgba(11,14,20,.88); stroke: #fff; }
+.hm-port text { fill: #fff; font-weight: 700; font-family: var(--f-mono, ui-monospace, monospace); pointer-events: none; }
+.hm-port.backup rect { fill: rgba(11,14,20,.7); stroke: #c9a3e0; }
+.hm-port.backup text { fill: #e6d2f2; }
+.hm-port.warn rect { stroke: #f2b33d; } .hm-port.err rect { stroke: #e05252; }
+.hm-port:hover rect, .hm-port.pick rect { fill: #1f6fe5; stroke: #fff; }
+.hm-port.pick text { fill: #fff; }
+.hm-svg.has-run .hm-cab:not(.run) { opacity: .35; }   /* a picked port: its own run stands out */
+.hm-cab.run > rect:first-of-type { stroke: #fff; }
+.hm-cable.pick { stroke: #fff; stroke-opacity: 1; stroke-width: 3px; vector-effect: non-scaling-stroke; }
+.hm-cab.sel > rect:first-of-type { stroke: #4da3ff; stroke-width: 3px; vector-effect: non-scaling-stroke; }   /* several picked (hltSelHtml) */
+.hs-tip { display: block; margin-top: 6px; }
+.hm-tagkey { display: inline-block; padding: 0 5px; margin-right: 4px; border: 1px solid #fff; border-radius: 4px; background: #0b0e14; color: #fff; font: 700 calc(10px * var(--fs)) var(--f-mono, ui-monospace, monospace); }
+.hm-tagkey.bk { border-style: dashed; border-color: #c9a3e0; color: #e6d2f2; }
+:root[data-theme="light"] .hm-tagkey { background: #2b323c; }
 
 /* ---- scrollbars that match the dark surfaces */
 * { scrollbar-width: thin; scrollbar-color: #3b4458 transparent; }
