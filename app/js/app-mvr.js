@@ -6,7 +6,8 @@
 //     output from the mvr").
 // The browser plays a stream straight from the MVR card (Open Nova's helper isn't in the way): WebRTC first where the card
 // allows it (ZLMediaKit /index/api/webrtc, sub-second, every browser), else WS-FLV with flv.js (app/vendor/flv.min.js,
-// Apache-2.0, loaded only when needed; Safari on a Mac too), else native HLS (iPhone). flv.js plays a cached GOP at 1x and
+// Apache-2.0, loaded only when needed; Safari on a Mac too), else the same stream as HTTP-FLV relayed by Open Nova's own
+// server (app/serve.py /api/mvr/flv: for a browser that won't reach the card itself), else native HLS (iPhone). flv.js plays a cached GOP at 1x and
 // stays that far behind, so a latency chaser seeks to the live edge and nudges the rate (about 1.1x). A player runs only
 // while its view is shown. Settings (MVR card address, port, app, stream names, which one is the screen output, target lag)
 // are kept per browser: they belong to the site, not the project. Read-only: it only receives video.
@@ -122,19 +123,35 @@ function mvrPlayer(name, video, status) {
         return pc.setRemoteDescription({ type: 'answer', sdp: j.sdp }).then(function () { return waitPlay('WebRTC', 5000); });
       });
     };
+    // flv.js on a URL (kind: 'WS-FLV' straight from the card, 'Relay' through Open Nova's server)
+    var startFlv = function (flvjs, url, kind) {
+      if (!flvjs.isSupported()) throw new Error('this browser can’t play FLV' + (mvrSafari() ? ' (no Media Source: HLS next)' : ''));
+      say('wait', kind + '…');
+      var f = p.flv = flvjs.createPlayer({ type: 'flv', isLive: true, hasAudio: false, url: url },
+        { enableWorker: false, enableStashBuffer: false, stashInitialSize: 128, lazyLoad: false, autoCleanupSourceBuffer: true,
+          liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: c.target + 1, liveBufferLatencyMinRemain: Math.max(0.2, c.target / 2) });
+      f.on(flvjs.Events.ERROR, function (type, detail) { failed(kind + ': ' + type + (detail ? ' (' + detail + ')' : '')); });
+      f.attachMediaElement(v); f.load(); v.play().catch(function () {});
+      return waitPlay(kind, 8000).then(function () { chase(v, c.target); });
+    };
     var tryFlv = function () {
       // Safari on a Mac plays it too (Media Source; user, 2026-12-30: alpha.28 skipped it there, and nothing else answered); only
       // a browser without Media Source (iPhone) goes on to HLS
-      return mvrFlvLib().then(function (flvjs) {
+      return mvrFlvLib().then(function (flvjs) { if (alive()) return startFlv(flvjs, u.ws, 'WS-FLV'); });
+    };
+    // the same stream as HTTP-FLV through Open Nova's own server (app/serve.py /api/mvr/flv): the page then talks only to its
+    // own address (user, 2026-12-31: Safari on the Mac refused all three straight connections to the card within 60 ms:
+    // "WebRTC: Load failed · WS-FLV: NetworkError · HLS: error 4"). The server says why when the card doesn't answer.
+    var tryRelay = function () {
+      if (!/^https?:$/.test(location.protocol)) return Promise.reject(new Error('needs Open Nova’s own page'));
+      var q = 'host=' + encodeURIComponent(c.host) + '&port=' + encodeURIComponent(c.port) + '&app=' + encodeURIComponent(c.app) + '&stream=' + encodeURIComponent(stream);
+      say('wait', 'Relay…');
+      return fetch('/api/mvr/flv?probe=1&' + q, { cache: 'no-store' }).then(function (r) {
+        return r.json().catch(function () { throw new Error('Open Nova’s server answered HTTP ' + r.status); });
+      }).then(function (j) {
         if (!alive()) return;
-        if (!flvjs.isSupported()) throw new Error('this browser can’t play FLV' + (mvrSafari() ? ' (no Media Source: HLS next)' : ''));
-        say('wait', 'WS-FLV…');
-        var f = p.flv = flvjs.createPlayer({ type: 'flv', isLive: true, hasAudio: false, url: u.ws },
-          { enableWorker: false, enableStashBuffer: false, stashInitialSize: 128, lazyLoad: false, autoCleanupSourceBuffer: true,
-            liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: c.target + 1, liveBufferLatencyMinRemain: Math.max(0.2, c.target / 2) });
-        f.on(flvjs.Events.ERROR, function (type, detail) { failed('WS-FLV: ' + type + (detail ? ' (' + detail + ')' : '')); });
-        f.attachMediaElement(v); f.load(); v.play().catch(function () {});
-        return waitPlay('WS-FLV', 8000).then(function () { chase(v, c.target); });
+        if (!j.ok) throw new Error(j.error || 'no answer');
+        return mvrFlvLib().then(function (flvjs) { if (alive()) return startFlv(flvjs, location.origin + '/api/mvr/flv?' + q, 'Relay'); });
       });
     };
     var tryHls = function () {
@@ -143,19 +160,19 @@ function mvrPlayer(name, video, status) {
       v.src = u.hls; v.play().catch(function () {});
       return waitPlay('HLS', 10000);
     };
-    var names = ['WebRTC', 'WS-FLV', 'HLS'];
+    var names = ['WebRTC', 'WS-FLV', 'Relay', 'HLS'];
     var next = function (fns) {
       if (!alive()) return;
       if (!fns.length) return retry(errs.join(' · '));
-      cur = names[3 - fns.length];
+      cur = names[names.length - fns.length];
       fns[0]().catch(function (e) {
         var m = String(e && e.message || e); errs.push(m.indexOf(cur) === 0 ? m : cur + ': ' + m);
         if (p.pc && fns[0] === tryRtc) { var pc = p.pc; p.pc = null; try { pc.close(); } catch (x) { /* closed */ } v.srcObject = null; }
-        if (p.flv && fns[0] === tryFlv) { var fl = p.flv; p.flv = null; try { fl.unload(); fl.detachMediaElement(); fl.destroy(); } catch (x) { /* gone */ } }
+        if (p.flv && (fns[0] === tryFlv || fns[0] === tryRelay)) { var fl = p.flv; p.flv = null; try { fl.unload(); fl.detachMediaElement(); fl.destroy(); } catch (x) { /* gone */ } }
         next(fns.slice(1));
       });
     };
-    next([tryRtc, tryFlv, tryHls]);
+    next([tryRtc, tryFlv, tryRelay, tryHls]);
   };
   return p;
 }
@@ -200,6 +217,10 @@ function mvrLivePlace() {
   lay.style.left = (ox + (box[0] - vb.x) * s - hr.left + host.scrollLeft) + 'px';
   lay.style.top = (oy + (box[1] - vb.y) * s - hr.top + host.scrollTop) + 'px';
   lay.style.width = box[2] * s + 'px'; lay.style.height = box[3] * s + 'px';
+  // zoomed in (app-health.js hltZoom): only the part over the map shows
+  var lx = ox + (box[0] - vb.x) * s, ly = oy + (box[1] - vb.y) * s, lw = box[2] * s, lh = box[3] * s;
+  var ct = Math.max(0, r.top - ly), cl = Math.max(0, r.left - lx), cr = Math.max(0, lx + lw - r.right), cb = Math.max(0, ly + lh - r.bottom);
+  lay.style.clipPath = ct || cl || cr || cb ? 'inset(' + ct + 'px ' + cr + 'px ' + cb + 'px ' + cl + 'px)' : '';
 }
 function mvrLiveStatus(state, text, why) {
   var e = $('hmLivePill'); if (e) { e.className = 'hm-pill mvr-pill ' + state; e.textContent = 'Live · ' + text; e.title = why || ''; }

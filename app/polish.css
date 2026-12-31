@@ -206,6 +206,12 @@ svg .wire-end { fill: #0b0e14; stroke: #ffffff; pointer-events: none; }
 .hm-cable.pick { stroke: #fff; stroke-opacity: 1; stroke-width: 3px; vector-effect: non-scaling-stroke; }
 .hm-cab.sel > rect:first-of-type { stroke: #4da3ff; stroke-width: 3px; vector-effect: non-scaling-stroke; }   /* several picked (hltSelHtml) */
 .hs-tip { display: block; margin-top: 6px; }
+.hm-zoom { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }   /* zoom on the cabinet map (hltZoom) */
+.hm-zoom .mini { min-width: 26px; }
+.hm-zpct { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hm-svg { touch-action: pan-y; }
+.hm-svg.panning, .hm-svg.panning * { cursor: grabbing !important; }
+.hm-card.big .hm-svg { max-height: calc(82vh / var(--uiz)); }
 .hm-tagkey { display: inline-block; padding: 0 5px; margin-right: 4px; border: 1px solid #fff; border-radius: 4px; background: #0b0e14; color: #fff; font: 700 calc(10px * var(--fs)) var(--f-mono, ui-monospace, monospace); }
 .hm-tagkey.bk { border-style: dashed; border-color: #c9a3e0; color: #e6d2f2; }
 :root[data-theme="light"] .hm-tagkey { background: #2b323c; }

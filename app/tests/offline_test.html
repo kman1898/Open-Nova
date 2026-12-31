@@ -288,6 +288,38 @@ function run(w, toasts, posts) {
             });
             var cl = d.querySelector('#hmPick [data-selclear]'); if (cl) cl.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
             t('Monitor map: ✕ clears the selection', function () { return !w.hlt.sel.length && !w.hlt.mapPick && !d.querySelector('#hmBody .hm-cab.sel') || w.hlt.sel.length + ' ' + w.hlt.mapPick; });
+            // zoom (user, 2026-12-31: "zoom on the monitor screen to make it more visible")
+            var zsc = d.querySelector('#hmBody .hm-screen'), zsvg = zsc.querySelector('.hm-svg'), zid = zsvg.dataset.lc, base = zsvg.dataset.vb.split(' ').map(Number);
+            var vbw = function () { return +d.querySelector('#hmBody .hm-svg[data-lc="' + zid + '"]').getAttribute('viewBox').split(' ')[2]; };
+            zsc.querySelector('[data-hmz="in"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+            var z1 = { w: vbw(), pct: zsc.querySelector('.hm-zpct').textContent };
+            d.getElementById('hmBody').dataset.key = ''; w.renderHealth();   // a redraw (a new reading) keeps it
+            var z2 = vbw(); zsvg = d.querySelector('#hmBody .hm-svg[data-lc="' + zid + '"]'); zsc = zsvg.closest('.hm-screen');
+            var zr = zsvg.getBoundingClientRect();
+            zsvg.dispatchEvent(new w.WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -50, clientX: zr.left + 5, clientY: zr.top + 5 }));
+            var z3 = vbw(), vb3 = zsvg.getAttribute('viewBox').split(' ').map(Number);
+            var pick0 = w.hlt.mapPick, cab = zsvg.querySelector('.hm-cab rect'), cr = cab.getBoundingClientRect(), opt = function (x, y) { return { bubbles: true, button: 0, clientX: x, clientY: y }; };
+            cab.dispatchEvent(new w.PointerEvent('pointerdown', opt(cr.left + 3, cr.top + 3)));
+            cab.dispatchEvent(new w.PointerEvent('pointermove', opt(cr.left - 40, cr.top - 30)));   // toward the top left: the view moves right / down
+            cab.dispatchEvent(new w.PointerEvent('pointerup', opt(cr.left - 40, cr.top - 30)));
+            cab.dispatchEvent(new w.MouseEvent('click', opt(cr.left - 40, cr.top - 30)));
+            var vb4 = zsvg.getAttribute('viewBox').split(' ').map(Number), pick1 = w.hlt.mapPick;
+            zsc.querySelector('[data-hmz="fit"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+            var z5 = vbw(), gone = !w.hlt.zoom[zid];
+            var lg = d.querySelector('#hmBody [data-hmbig]'); lg.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+            var big = d.querySelector('#hmBody .hm-card').classList.contains('big') && w.hlt.big;
+            lg.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+            t('Monitor map: + zooms in (160 %), kept over a redraw; ⌘ / Ctrl + scroll zooms toward the pointer; a drag moves it (no pick); Fit and Large', function () {
+              var bad = [];
+              if (Math.abs(z1.w - base[2] / 1.6) > 0.01 || z1.pct !== '160 %') bad.push('+ ' + JSON.stringify(z1) + ' base ' + base[2]);
+              if (Math.abs(z2 - z1.w) > 0.01) bad.push('redraw lost it: ' + z2);
+              if (!(z3 < z2)) bad.push('ctrl+wheel ' + z3);
+              if (vb4[0] === vb3[0] && vb4[1] === vb3[1]) bad.push('drag didn’t move it');
+              if (pick1 !== pick0) bad.push('the drag picked a cabinet');
+              if (Math.abs(z5 - base[2]) > 0.01 || !gone) bad.push('Fit ' + z5);
+              if (!big || w.hlt.big || d.querySelector('#hmBody .hm-card.big')) bad.push('Large ' + big + ' / off ' + !w.hlt.big);
+              return bad.length ? bad.join('; ') : true;
+            });
           }).then(function () { return wait(10); }).then(function () {
           // the H's MVR streams (app-mvr.js): with no MVR card there, every transport is tried, the reasons shown, and it waits to retry
           var keepCfg = null; try { keepCfg = w.localStorage.getItem('opennova.mvr'); } catch (e) { keepCfg = null; }

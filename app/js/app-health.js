@@ -17,7 +17,8 @@
 // hltHeldText, hltWhere, hltCellAt, hltClear, hltClearTip, hltClearMenu, hltBaseline, hltRedraw, hltCabinet, hltCellFill, hltHeat,
 // hltSrv, hltSrvOn, hltErrReady, hltErrMark, hltErrPush, hltErrLoad, hltErrReset, hltErrApply, hltErrEvent,
 // renderHealthOverlay, renderHealth, hltPortBad, hltDeviceHtml, hltState, hltMapHtml, hltMapPick, hltPickHtml, hltPairOf, hltRunOf,
-// hltPortShort, hltPortTag, hltCellWhere, hltWhereText, hltPortHtml, hltSelHtml, hltReadSel, bindHealth. Limits, °C/°F, history, bit-error
+// hltPortShort, hltPortTag, hltCellWhere, hltWhereText, hltPortHtml, hltSelHtml, hltReadSel, HLT_ZMAX, hltZoomPct, hltZoomSet,
+// hltZoomBy, hltPanBy, bindHltZoom, bindHealth. Limits, °C/°F, history, bit-error
 // view and alerts: app-watch.js.
 // Depends on: app-core (P, ui, $, esc, toast), app-log (log), app-processors (cardsOfDevice, deviceOfCard, deviceById,
 // procModel), app-capacity (portLabel), app-hardware (hw, hwPairs, hwPortCells, setTab is app-devices), drv-core (DRV.of(d).monitor,
@@ -35,7 +36,7 @@ var HLT_COL = { primary: '#2fae6a', none: '#2fae6a', backup: '#e0a84a', dark: '#
 // kept until Clear {key, dev, devName, card, port, index, kind, text, level, t, ended, n, pt}; base[dev|card|port|index] =
 // counter values a Clear couldn't zero on the processor (counted from there); gone[key] = newest processor alarm-log time
 // already cleared (Unico's log keeps old entries); rev = bumped when held changes (map redraw)
-var hlt = { by: {}, log: [], seen: {}, held: {}, base: {}, gone: {}, rev: 0, watch: {}, view: 'off', okOpen: {}, ber: {}, sel: [], selRun: null };   // sel: cabinets picked together (hltSelHtml)   // ber: see hltBerTrend   // okOpen[device id] = its healthy ports shown
+var hlt = { by: {}, log: [], seen: {}, held: {}, base: {}, gone: {}, rev: 0, watch: {}, view: 'off', okOpen: {}, ber: {}, sel: [], selRun: null, zoom: {}, big: false };   // zoom[screen id] = the map's viewBox while zoomed (hltZoom)   // sel: cabinets picked together (hltSelHtml)   // ber: see hltBerTrend   // okOpen[device id] = its healthy ports shown
 // a processor's own "back to normal" entries (Unico's alarm log) -> the conditions they end
 var HLT_ENDS = { 'data link restored': /^data link broken/, 'voltage normal': /^voltage (high|low)/, 'temperature normal': /^temperature (high|low)/,
   'bit errors cleared': /^bit errors$/, 'primary clean': /^bit errors on primary/, 'backup clean': /^bit errors on backup/, 'fed from primary': /^fed from backup/,
@@ -685,7 +686,8 @@ function hltMapHtml() {
     var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     cells.forEach(function (c) { x0 = Math.min(x0, c.x); y0 = Math.min(y0, c.y); x1 = Math.max(x1, c.x + c.w); y1 = Math.max(y1, c.y + c.h); });
     var W = x1 - x0, H = y1 - y0, pad = Math.max(W, H) * 0.03, u = Math.max(W, H) / 700;   // u = one screen pixel at ~700 px wide
-    var svg = '<svg class="hm-svg" viewBox="' + (x0 - pad) + ' ' + (y0 - pad) + ' ' + (W + 2 * pad) + ' ' + (H + 2 * pad) + '" preserveAspectRatio="xMidYMid meet">' +
+    var base = [x0 - pad, y0 - pad, W + 2 * pad, H + 2 * pad], zv = hlt.zoom[lc.id];
+    var svg = '<svg class="hm-svg" data-lc="' + esc(lc.id) + '" data-vb="' + base.join(' ') + '" viewBox="' + (zv || base).join(' ') + '" preserveAspectRatio="xMidYMid meet">' +
       '<defs><pattern id="hmHatch" width="' + 12 * u + '" height="' + 12 * u + '" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="' + 5 * u + '" height="' + 12 * u + '" fill="rgba(0,0,0,.30)"/></pattern><pattern id="hmHatchFine" width="' + 8 * u + '" height="' + 8 * u + '" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><rect width="' + 1.2 * u + '" height="' + 8 * u + '" fill="rgba(255,255,255,.32)"/></pattern></defs>';
     var counts = { ok: 0, warn: 0, err: 0, backup: 0, na: 0, beyond: 0, held: 0 }, seenPorts = {}, mv = hlt.mapView || 'status';
     // Temperature / Voltage: the same interpolated image as the Layout canvas (app-heat.js) under see-through cabinets
@@ -760,12 +762,15 @@ function hltMapHtml() {
       (counts.backup ? '<span class="hm-pill warn">' + counts.backup + ' on backup</span>' : '') +
       (counts.ok ? '<span class="hm-pill ok">' + counts.ok + ' OK</span>' : '') + (counts.na ? '<span class="hm-pill na">' + counts.na + ' no reading</span>' : '') +
       (counts.beyond ? '<span class="hm-pill beyond" title="Mapped in the layout, but the cable on that port has fewer cabinets: check the layout or which cable is in which port">' + counts.beyond + ' not on the cable</span>' : '') +
-      (counts.held ? '<span class="hm-pill held" title="Cabinets with errors kept until you clear them: right-click a cabinet, or Clear all in Events">' + counts.held + ' to clear</span>' : '') + '</div>' + svg + '</div>';
+      (counts.held ? '<span class="hm-pill held" title="Cabinets with errors kept until you clear them: right-click a cabinet, or Clear all in Events">' + counts.held + ' to clear</span>' : '') +
+      '<span class="hm-zoom" title="Zoom: pinch, or ⌘ / Ctrl + scroll, toward the pointer; zoomed in, scroll or drag to move around"><button class="mini" data-hmz="out" aria-label="Zoom out">−</button><button class="mini hm-zpct" data-hmz="fit" title="Back to the whole screen">' + hltZoomPct(lc.id, base) + '</button><button class="mini" data-hmz="in" aria-label="Zoom in">+</button></span>' +
+      '</div>' + svg + '</div>';
   });
   if (!out) return '';
   var v = hlt.mapView || 'status';
   var anyH = hltDevs().some(function (d) { return typeof olIsH === 'function' && olIsH(d); });
-  return '<div class="hm-card"><div class="hm-top"><b class="dv-h">Cabinet map</b><span class="grow"></span>' +
+  return '<div class="hm-card' + (hlt.big ? ' big' : '') + '"><div class="hm-top"><b class="dv-h">Cabinet map</b><span class="grow"></span>' +
+    '<button class="mini' + (hlt.big ? ' on' : '') + '" data-hmbig aria-pressed="' + hlt.big + '" title="A taller map, to see the cabinets better">Large</button>' +
     (anyH ? '<button class="mini hm-livebtn' + (hlt.live ? ' on' : '') + '" data-hmlive aria-pressed="' + !!hlt.live + '" title="Live view: the H’s screen output from its MVR card under the cabinets, outlined in their status colours (Status view; MVR tab ▸ Setup for the card)">Live view</button>' : '') +
     '<div class="seg hm-seg"><button data-hm="status"' + (v === 'status' ? ' class="on"' : '') + '>Status</button><button data-hm="temp"' + (v === 'temp' ? ' class="on"' : '') + '>Temperature</button><button data-hm="volt"' + (v === 'volt' ? ' class="on"' : '') + ' title="Supply voltage per cabinet">Voltage</button><button data-hm="ber"' + (v === 'ber' ? ' class="on"' : '') + ' title="Bit errors per cabinet (signal problems on the cable)">Bit errors</button></div></div>' +
     ((v === 'temp' || v === 'volt') && typeof heatLegendBar === 'function' ? (function () {   // the heat image's scale (one per screen; the first one's here)
@@ -779,6 +784,65 @@ function hltMapHtml() {
     '<span><i style="background:' + HLT_COL.dark + '"></i>dark / fault</span><span><i style="background:#3a4252"></i>no reading</span><span title="Mapped in the layout, but the cable on that port has fewer cabinets"><i style="background:' + HLT_COL.beyond + '"></i>not on the cable</span><span><b class="hm-x">✕</b>break</span><span title="Click a port number for the port: its primary and backup, where the cables go in"><b class="hm-tagkey">P1</b>cable in · <b class="hm-tagkey bk">P17</b>backup in</span>' +
     '<span title="Errors stay marked until you clear them (right-click the cabinet); dashed once the problem stopped"><i class="hm-held"></i>error · <i class="hm-held ended"></i>ended, until Clear</span></div>') +
     '<div class="hm-body"><div class="hm-screens">' + out + '</div><aside class="hm-side" id="hmPick" hidden></aside></div></div>';
+}
+
+// Zoom on the cabinet map (user, 2026-12-31: "zoom on the monitor screen to make it more visible"): the screen's viewBox,
+// kept per screen over redraws. Pinch (Safari's gesture, ⌘ / Ctrl + wheel elsewhere) zooms toward the pointer; zoomed in, a
+// plain wheel / two-finger scroll or a drag moves around (not zoomed, the page scrolls as before); + / − / Fit in the
+// screen's header. The Live view picture follows (app-mvr.js mvrLivePlace uses the same viewBox).
+var HLT_ZMAX = 24;
+function hltZoomPct(id, base) { var z = hlt.zoom[id]; return z ? Math.round(base[2] / z[2] * 100) + ' %' : 'Fit'; }
+function hltZoomSet(svg, vb) {
+  var base = svg.dataset.vb.split(' ').map(Number), id = svg.dataset.lc;
+  var k = base[2] / vb[2];
+  if (k <= 1.001) { delete hlt.zoom[id]; vb = base; }
+  else {
+    if (k > HLT_ZMAX) { var cx = vb[0] + vb[2] / 2, cy = vb[1] + vb[3] / 2; vb = [cx - base[2] / HLT_ZMAX / 2, cy - base[3] / HLT_ZMAX / 2, base[2] / HLT_ZMAX, base[3] / HLT_ZMAX]; }
+    vb[0] = Math.max(base[0], Math.min(base[0] + base[2] - vb[2], vb[0]));   // never off the screen's own box
+    vb[1] = Math.max(base[1], Math.min(base[1] + base[3] - vb[3], vb[1]));
+    hlt.zoom[id] = vb;
+  }
+  svg.setAttribute('viewBox', vb.join(' '));
+  var pc = svg.parentNode && svg.parentNode.querySelector('.hm-zpct'); if (pc) pc.textContent = hltZoomPct(id, base);
+  if (hlt.live && typeof mvrLivePlace === 'function') mvrLivePlace();
+}
+// zoom by f around the client point (x, y) (none: the middle)
+function hltZoomBy(svg, f, x, y) {
+  var vb = svg.getAttribute('viewBox').split(/[\s,]+/).map(Number), r = svg.getBoundingClientRect();
+  var s = Math.min(r.width / vb[2], r.height / vb[3]), ox = r.left + (r.width - vb[2] * s) / 2, oy = r.top + (r.height - vb[3] * s) / 2;
+  var px = x == null ? vb[0] + vb[2] / 2 : vb[0] + (x - ox) / s, py = y == null ? vb[1] + vb[3] / 2 : vb[1] + (y - oy) / s;
+  hltZoomSet(svg, [px - (px - vb[0]) / f, py - (py - vb[1]) / f, vb[2] / f, vb[3] / f]);
+}
+function hltPanBy(svg, dx, dy) {   // dx / dy in screen px
+  var vb = svg.getAttribute('viewBox').split(/[\s,]+/).map(Number), r = svg.getBoundingClientRect(), s = Math.min(r.width / vb[2], r.height / vb[3]);
+  if (!hlt.zoom[svg.dataset.lc]) return;
+  hltZoomSet(svg, [vb[0] - dx / s, vb[1] - dy / s, vb[2], vb[3]]);
+}
+function bindHltZoom(hm) {
+  hm.addEventListener('wheel', function (e) {
+    var svg = e.target.closest && e.target.closest('.hm-svg'); if (!svg) return;
+    if (e.ctrlKey || e.metaKey) { e.preventDefault(); hltZoomBy(svg, Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.01)), e.clientX, e.clientY); return; }
+    if (!hlt.zoom[svg.dataset.lc]) return;   // not zoomed: the page scrolls
+    e.preventDefault(); hltPanBy(svg, -e.deltaX * (e.deltaMode ? 16 : 1), -e.deltaY * (e.deltaMode ? 16 : 1));
+  }, { passive: false });
+  var g = null;   // Safari's pinch (gesturestart / change / end)
+  hm.addEventListener('gesturestart', function (e) { var svg = e.target.closest && e.target.closest('.hm-svg'); if (!svg) return; e.preventDefault(); g = { svg: svg, s: 1, x: e.clientX, y: e.clientY }; });
+  hm.addEventListener('gesturechange', function (e) { if (!g) return; e.preventDefault(); hltZoomBy(g.svg, e.scale / g.s, g.x, g.y); g.s = e.scale; });
+  hm.addEventListener('gestureend', function () { g = null; });
+  var d = null;   // drag to move around, zoomed in; a drag isn't a click (no pick)
+  hm.addEventListener('pointerdown', function (e) {
+    var svg = e.button === 0 && e.target.closest && e.target.closest('.hm-svg');
+    d = svg && hlt.zoom[svg.dataset.lc] && !e.shiftKey && !e.ctrlKey && !e.metaKey ? { svg: svg, x: e.clientX, y: e.clientY, moved: false } : null;
+  });
+  hm.addEventListener('pointermove', function (e) {
+    if (!d) return;
+    var dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!d.moved && Math.abs(dx) + Math.abs(dy) < 5) return;
+    d.moved = true; d.svg.classList.add('panning'); hltPanBy(d.svg, dx, dy); d.x = e.clientX; d.y = e.clientY;
+  });
+  var up = function () { if (d && d.moved) { d.svg.classList.remove('panning'); hlt.dragged = Date.now(); } d = null; };
+  hm.addEventListener('pointerup', up); hm.addEventListener('pointercancel', up);
+  hm.addEventListener('click', function (e) { if (hlt.dragged && Date.now() - hlt.dragged < 300) { hlt.dragged = 0; e.stopPropagation(); e.preventDefault(); } }, true);
 }
 
 // The picked cabinet of the map (hlt.mapPick = "card:port:index"): outlined, and everything known about it in the side
@@ -1146,6 +1210,17 @@ function bindHealth() {
   if (hmb) hmb.addEventListener('click', function (e) {
     var b = e.target.closest('[data-hm]');
     if (b) { hlt.mapView = b.dataset.hm; log('cabinet_map_view', { view: hlt.mapView }); renderHealth(); return; }
+    var zb = e.target.closest('[data-hmz]');
+    if (zb) {
+      var zs = zb.closest('.hm-screen'), zsvg = zs && zs.querySelector('.hm-svg'); if (!zsvg) return;
+      if (zb.dataset.hmz === 'fit') hltZoomSet(zsvg, zsvg.dataset.vb.split(' ').map(Number)); else hltZoomBy(zsvg, zb.dataset.hmz === 'in' ? 1.6 : 1 / 1.6);
+      log('cabinet_map_zoom', { screen: zsvg.dataset.lc, zoom: zs.querySelector('.hm-zpct').textContent }); return;
+    }
+    if (e.target.closest('[data-hmbig]')) {
+      hlt.big = !hlt.big; var card = e.target.closest('.hm-card'); if (card) card.classList.toggle('big', hlt.big);
+      var bb = e.target.closest('[data-hmbig]'); bb.classList.toggle('on', hlt.big); bb.setAttribute('aria-pressed', hlt.big);
+      log('cabinet_map_large', { on: hlt.big }); if (hlt.live && typeof mvrLivePlace === 'function') setTimeout(mvrLivePlace, 0); return;
+    }
     if (e.target.closest('[data-hmlive]')) {   // Live view: the MVR card's screen output under the map (app-mvr.js)
       hlt.live = !hlt.live; if (hlt.live) hlt.mapView = 'status';
       log('cabinet_map_live', { on: hlt.live }); renderHealth(); if (typeof renderMvr === 'function') renderMvr(); return;
@@ -1191,6 +1266,7 @@ function bindHealth() {
     if (hlt.mapPick) log('cabinet_map_pick', { cabinet: hlt.mapPick });
     hltMapPick();
   });
+  if (hmb) bindHltZoom(hmb);
   if (hmb) hmb.addEventListener('contextmenu', function (e) {   // right-click a cabinet: clear it / its processor
     var g = e.target.closest('[data-cab]'); if (!g) return;
     var sp = g.dataset.cab.split(':').map(Number); if (sp[2] < 0) return;

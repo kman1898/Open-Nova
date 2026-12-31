@@ -63,6 +63,8 @@ Endpoints
                             page (Origin = http://<Host>) and only with a JSON body. While the helper isn't running, this
                             server answers the alpha's state and Help > Report a problem itself (../tools/alpha.py: the
                             report says the helper's part is missing; Show in folder and the download too).
+  GET  /api/mvr/flv?host=&port=&app=&stream=[&probe=1]   an H MVR card's HTTP-FLV stream passed on as it comes (a card
+                            on the local network only; probe=1: does it answer -> {"ok"} / {"ok": false, "error"})
 
 Log file: <DataDir>/logs/open_nova.log, one JSON object per line, as serve.ps1 writes it; rotated over --log-max-mb
 (archives kept while all of them together stay under 2 x that; the newest always). Reopening the app appends; Clear in
@@ -95,6 +97,24 @@ TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=u
 HELPER_TIMEOUT = 15 * 60          # a Save waits for the receiving cards (up to 10 min)
 LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # the helper on 127.0.0.1: never through a (system) proxy
 HELPER_RX = re.compile(r'^api/(hw|unico|coex|rcv)/')
+MVR_NAME = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
+MVR_LOOPBACK = os.environ.get('OPENNOVA_TEST_MVR_LOOPBACK') == '1'   # tests only (tools/test_mvr_relay.py): a stand-in card on this computer
+
+
+def mvr_target(q):
+    """(host, port, path) of an MVR card's HTTP-FLV stream from the query, or ValueError: a literal IP on the local network
+    only (private / link-local, not this computer), so the relay can't be pointed anywhere else."""
+    import ipaddress
+    one = lambda k, d='': (q.get(k) or [d])[0].strip()
+    try: ip = ipaddress.ip_address(one('host'))
+    except ValueError: raise ValueError('the MVR card\u2019s address must be an IP (MVR tab \u25b8 Setup)')
+    if (ip.is_loopback and not MVR_LOOPBACK) or not (ip.is_private or ip.is_link_local or ip.is_loopback): raise ValueError('the MVR card must be on the local network (%s isn\u2019t)' % ip)
+    try: port = int(one('port', '8000'))
+    except ValueError: port = 0
+    if not 0 < port < 65536: raise ValueError('bad port')
+    app, stream = one('app', 'echo'), one('stream')
+    if not MVR_NAME.match(app) or not MVR_NAME.match(stream) or '..' in app + stream: raise ValueError('bad app / stream name')
+    return str(ip), port, '/%s/%s.flv' % (app, stream)
 TS_RX = re.compile(r'^\{\s*"timestamp"\s*:\s*"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})"')
 ID_RX = re.compile(r'^[a-z0-9]{1,32}$')
 REMOVED_RX = re.compile(r'_([a-z0-9]{1,32})(?:_\d{8}_\d{6})?$')   # <name>_<id>[_<stamp>] in projects/removed/
@@ -457,6 +477,7 @@ class Handler(BaseHTTPRequestHandler):
             u = urlsplit(self.path); rel = unquote(u.path).lstrip('/') or 'index.html'
             m = self.command
             if HELPER_RX.match(rel): return self.helper(rel)
+            if rel == 'api/mvr/flv' and m == 'GET': return self.mvr(parse_qs(u.query))
             if rel == 'api/log' and m == 'POST': return self.client_log()
             if rel == 'api/logs' and m == 'GET': return self.logs(parse_qs(u.query))
             if rel == 'api/logs' and m == 'DELETE':
@@ -511,6 +532,53 @@ class Handler(BaseHTTPRequestHandler):
     def private(self, path):   # the data folder (projects, logs), wherever it is, and its usual names beside the app's files
         top = os.path.relpath(path, ROOT).split(os.sep)[0].lower()
         return top in PRIVATE_TOP or os.path.normcase(path).startswith(os.path.normcase(os.path.realpath(self.S.data)) + os.sep)
+
+    # ---------------------------------------------------------------- an H MVR card's stream, relayed (app-mvr.js)
+    def mvr(self, q):
+        """GET /api/mvr/flv?host=&port=&app=&stream=[&probe=1]: the MVR card's HTTP-FLV stream (ZLMediaKit,
+        http://<card>:<port>/<app>/<stream>.flv; the user's ffplay test, 2026-12-30), passed on as it comes, so the page plays it
+        from its own address (Safari on a Mac refused every straight connection to the card, 2026-12-31). probe=1: only
+        whether the card answers -> {"ok"} / {"ok": false, "error"}. Only cards on the local network, only the app's own page.
+        Read-only: it only receives video."""
+        S = self.S
+        origin = self.headers.get('Origin')
+        if origin and origin != 'http://' + (self.headers.get('Host') or ''):
+            S.log('mvr_relay_refused', {'ip': self.ip(), 'origin': origin})
+            return self.json_reply(403, {'ok': False, 'error': 'refused: not the app\'s own page'})
+        probe = (q.get('probe') or [''])[0] == '1'
+        try: host, port, path = mvr_target(q)
+        except ValueError as e: return self.json_reply(200 if probe else 400, {'ok': False, 'error': str(e)})
+        import http.client
+        t0, where = time.time(), '%s:%d' % (host, port)
+        try:
+            c = http.client.HTTPConnection(host, port, timeout=4)
+            c.request('GET', path, headers={'User-Agent': 'Open Nova'}); r = c.getresponse()
+        except (OSError, http.client.HTTPException) as e:
+            why = 'the MVR card at %s didn\u2019t answer (%s)' % (where, e)
+            S.log('mvr_relay', {'event': 'failed', 'card': where, 'path': path, 'error': str(e), 'ip': self.ip()})
+            return self.json_reply(200 if probe else 502, {'ok': False, 'error': why})
+        if r.status != 200:
+            c.close()
+            S.log('mvr_relay', {'event': 'failed', 'card': where, 'path': path, 'status': r.status, 'ip': self.ip()})
+            return self.json_reply(200 if probe else 502, {'ok': False, 'error': 'the MVR card answered HTTP %d for %s (stream name?)' % (r.status, path)})
+        if probe:
+            c.close(); return self.json_reply(200, {'ok': True, 'type': r.getheader('Content-Type') or ''})
+        S.log('mvr_relay', {'event': 'open', 'card': where, 'path': path, 'ip': self.ip()})
+        self.send_response(200)
+        for k, v in (('Content-Type', 'video/x-flv'), ('Cache-Control', 'no-store'), ('Connection', 'close')): self.send_header(k, v)
+        self.end_headers(); self.close_connection = True
+        n, why = 0, 'the card ended it'
+        try:
+            c.sock.settimeout(10)
+            while True:
+                b = r.read1(65536)
+                if not b: break
+                self.wfile.write(b); n += len(b)
+        except Exception as e:  # noqa: BLE001 - the browser stopped watching, or the card went away
+            why = '%s: %s' % (type(e).__name__, e)
+        finally:
+            c.close()
+            S.log('mvr_relay', {'event': 'closed', 'card': where, 'path': path, 'bytes': n, 's': round(time.time() - t0, 1), 'why': why})
 
     # ---------------------------------------------------------------- hardware helper pass-through
     def helper(self, rel):

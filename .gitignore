@@ -98,6 +98,7 @@
 !/tools/test_hwebmap.py
 !/tools/test_h9report.py
 !/tools/test_h5report.py
+!/tools/test_mvr_relay.py
 !/tools/test_netif.py
 !/tools/test_sysdiag.py
 !/tools/test_starter.py
